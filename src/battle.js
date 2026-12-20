@@ -1,0 +1,991 @@
+import { Planner, movedPlan } from './planner.js'
+import { teams } from './orders.js'
+import { mountMobile } from './mobile.js'
+import { Sim } from './sim.js'
+import { plot } from './plot.js'
+import { World, dist, clamp, live } from './world.js'
+import { chart } from './chart.js'
+import {
+  $,
+  $$,
+  btn,
+  ib,
+  icon,
+  mark,
+  clock,
+  pct,
+  doc,
+  amounts,
+  plan,
+  names,
+  select,
+  toggle,
+  meter,
+  setHTML,
+} from './ui.js'
+
+const carryName = { drag: '腋下拖行', rope: '拖带', back: '背负', shoulder: '肩扛', stretcher: '双人担架' }
+const xy = (p) => Math.round(p.x) + ' / ' + Math.round(p.z)
+const layers = { base: '标准态势', route: '路径与交战', cost: '通行成本', link: '通信网络' }
+const speedList = [0.5, 1, 2, 4]
+const fields = (vals) =>
+  Object.entries(vals)
+    .map(([k, v]) => '<div class="pair"><span>' + k + '</span><b>' + v + '</b></div>')
+    .join('')
+const menu = (k, o) => '<label class="setting">' + plan[k][0] + select(k, o[k]) + '</label>'
+const opts = (k, o) => '<div class="setting">' + plan[k][0] + toggle(k, o[k]) + '</div>'
+// Keep interactive targets alive between pointerdown and pointerup, even as telemetry refreshes.
+function livePanel(el, html) {
+  if (!el || el._cache === html) return
+  const old = Array.from(el.querySelectorAll('button'))
+  if (!old.length) {
+    setHTML(el, html)
+    return
+  }
+  const draft = document.createElement('template')
+  draft.innerHTML = html
+  const fresh = Array.from(draft.content.querySelectorAll('button'))
+  if (fresh.length !== old.length || old.some((b, i) => b.dataset.act !== fresh[i].dataset.act)) {
+    setHTML(el, html)
+    return
+  }
+  function patch(a, b) {
+    if (a.nodeType === 3) {
+      if (a.nodeValue !== b.nodeValue) a.nodeValue = b.nodeValue
+      return
+    }
+    if (a.nodeType === 1 && b.nodeType === 1) {
+      for (const att of [...a.attributes]) if (!b.hasAttribute(att.name)) a.removeAttribute(att.name)
+      for (const att of [...b.attributes])
+        if (a.getAttribute(att.name) !== att.value) a.setAttribute(att.name, att.value)
+    }
+    const children = [...a.childNodes],
+      target = [...b.childNodes]
+    if (children.length !== target.length || children.some((c, i) => c.nodeName !== target[i].nodeName)) {
+      a.replaceChildren(...target)
+      return
+    }
+    for (let i = 0; i < children.length; i++) patch(children[i], target[i])
+  }
+  patch(el, draft.content)
+  el._cache = html
+}
+export class Battle {
+  constructor(app, cfg, restore = null) {
+    this.app = app
+    this.cfg = cfg
+    const s = (this.s = new Sim(cfg))
+    if (cfg.deployment) s.deploy(structuredClone(cfg.deployment))
+    this.selectedGroup = 'all'
+    this.fogMode = restore?.fogMode ?? 0
+    this.layer = 'base'
+    this.front = true
+    this.hits = []
+    this.tab = 0
+    this.played = false
+    this.paused = true
+    this.rate = 1
+    this.accum = 0
+    this.keys = {}
+    this.time = 0
+    this.nextHud = -1
+    this.commandLog = []
+    this.trails = s.units.map(({ side, id, name, role }) => ({ side, id, name, role, path: [] }))
+    this.foff = false
+    this.startAlerts = new Set()
+    this.lastAlert = -60
+    this.ack = 0
+    this.history = []
+    this.remember()
+    if (restore) {
+      this.foff = restore.foff
+      this.commandLog = restore.log
+      this.played = restore.tick > 0
+      let i = 0
+      for (; s.tick <= restore.tick && !s.result; ) {
+        while (this.commandLog[i]?.tick === s.tick) {
+          let entry = this.commandLog[i++]
+          if (entry.patch) s.order(entry.patch)
+          else s.resolve(entry.id, entry.yes)
+        }
+        if (restore.tick === s.tick) break
+        s.step()
+        this.remember()
+        s.effects.length = 0
+      }
+      this.ack = s.logs.length
+      this.startAlerts = new Set(restore.alerts || [])
+    }
+    if (s.result) return
+    this.calcOrder()
+    $('#game').innerHTML = `<main id="battle">
+  <canvas id="field"></canvas><canvas id="plot"></canvas><div class="shade"></div>
+  <div class="hud">
+  <header class="tophud">
+   <div class="cluster"><button class="brand" data-act="options" title="暂停菜单 · Esc">${mark}</button>
+   <div id="targets"></div>
+   <div id="timegroup"><span id="elapsed"></span><small> / ${clock(s.limit)}</small></div></div>
+   <div class="speedbar"></div>
+   <div class="cluster topbuttons"><span id="network"></span><span id="fogslot"></span>${ib('fieldHelp', 'book', '指挥手册 · H')}${ib('options', 'menu', '暂停菜单 · Esc')}</div>
+  </header>
+  <section id="orders" class="panel"></section>
+  <div class="leftbottom"><div id="rlog" class="panel"></div></div>
+  <section id="info" class="panel"></section>
+  <div id="decision"></div>
+  <section class="mini panel"><div id="layerbar"></div><canvas id="map"></canvas><div id="mapkeys"></div></section>
+  <div class="maptools">${ib('zoomIn', 'add', '放大')}${ib('zoomOut', 'minus', '缩小')}${ib('resetCamera', 'scope', '回到初始视角')}${ib('hide', 'eye', '隐藏界面 · Tab')}</div>
+  <div id="playbar"></div>
+  </div><div id="hiddenHint">${btn('hide', '恢复界面　Tab', 'flat')}</div>
+  </main>`
+    this.world = new World($('#field'), s, app.sound, app.opt)
+    this.world.fog = this.fogMode !== 2
+    this.world.shade = this.fogMode === 0
+    this.world.refreshFog()
+    this.ctx = $('#plot').getContext('2d')
+    this.resize()
+    this.bind()
+    this.orders()
+    this.speed()
+    this.layerMenu()
+    this.app.sound.scene('paused')
+    this.world.draw(0, 0, null)
+    this.hud()
+    plot(this)
+    mountMobile(this)
+  }
+  routes() {
+    const s = this.s
+    const routes = []
+    for (const [i, g] of s.plans[0].groups.entries()) {
+      if (!g.route.length && g.auto && this.layer !== 'route') continue
+      const units = s.units.filter((u) => !u.side && live(u) && g.ids.includes(u.id))
+      if (!units.length) continue
+      const index = Math.min(...units.map((u) => u.wayIndex || 0))
+      const origin = units.reduce((a, u) => ({ x: a.x + u.x / units.length, z: a.z + u.z / units.length }), {
+        x: 0,
+        z: 0,
+      })
+      routes.push({ color: teams[i].color, points: [origin, ...g.route.slice(index), g.goal] })
+    }
+    return routes
+  }
+  draft() {
+    let data = structuredClone(this.s.plans[0])
+    for (const { side, patch } of this.s.queue) {
+      if (side) continue
+      if (patch.plan) data = structuredClone(patch.plan)
+      else movedPlan(data, patch)
+    }
+    return data
+  }
+  calcOrder() {
+    const s = this.s
+    const o = (this.pending = Object.assign(
+      {},
+      s.orders[0],
+      ...s.queue.filter((q) => !q.side).map((q) => q.patch),
+    ))
+    const data = this.draft()
+    const g = data.groups.find((t) => t.key === this.selectedGroup)
+    if (g) {
+      o.mission = g.mission
+      o.style = g.style
+      o.goal = g.goal
+    }
+    o.group = this.selectedGroup
+  }
+  submitPlan(data) {
+    this.aim = false
+    if (this.s.tick) {
+      this.send({ plan: structuredClone(data) })
+      return
+    }
+    this.cfg.deployment = structuredClone(data)
+    this.s.deploy(structuredClone(data))
+    this.history.length = 0
+    this.trails.forEach((u) => (u.path.length = 0))
+    this.remember()
+    this.world.models?.reset?.()
+    this.world.frameId = null
+    this.world.refreshFog()
+    this.calcOrder()
+    this.orders()
+    this.save()
+  }
+  save() {
+    this.app.saveBattle({
+      cfg: this.cfg,
+      log: this.commandLog,
+      tick: this.s.tick,
+      foff: this.foff,
+      fogMode: this.fogMode,
+      alerts: [...this.startAlerts],
+    })
+  }
+  remember() {
+    let s = this.s
+
+    if (s.tick % 10 === 0 || s.result)
+      this.history.push({
+        t: s.t,
+        progress: s.objectives.reduce((a, o) => a + o.progress / 3, 0),
+        link: s.command[0].link,
+        n: s.objectives.reduce((a, o) => a + (o.friendly || 0), 0),
+        opp: s.objectives.reduce((a, o) => a + (o.enemy || 0), 0),
+      })
+    if (s.tick % 10 === 0 || s.result)
+      for (const [i, u] of s.units.entries())
+        if (live(u)) {
+          if (this.trails[i].side !== u.side) {
+            if (this.trails[i].path.length) this.trails.push(this.trails[i])
+            this.trails[i] = { id: u.id, side: u.side, role: u.role, name: u.name, path: [] }
+          }
+          this.trails[i].path.push({ x: u.x, z: u.z, t: s.t })
+        }
+  }
+  resize() {
+    this.world.resize()
+    let r = Math.min(1.5, devicePixelRatio),
+      el = this.ctx.canvas
+    el.width = innerWidth * r
+    el.height = innerHeight * r
+    this.ctx.setTransform(r, 0, 0, r, 0, 0)
+    this.nextHud = -1
+    this.mobileResize?.()
+  }
+  bind() {
+    const el = $('#plot'),
+      w = this.world
+    el.onwheel = (e) => {
+      e.preventDefault()
+      w.wheel(Math.exp(clamp(e.deltaY, -150, 150) * 0.0017), e.clientX, e.clientY)
+    }
+    el.oncontextmenu = (e) => e.preventDefault()
+    let down = null,
+      drag = false,
+      touches = new Map(),
+      lastDist
+    const td = () => {
+      let [a, b] = touches.values()
+      return {
+        d: Math.hypot(a.x - b.x, a.y - b.y),
+        angle: Math.atan2(b.y - a.y, b.x - a.x),
+        x: (a.x + b.x) / 2,
+        y: (a.y + b.y) / 2,
+      }
+    }
+    el.onpointerdown = (e) => {
+      let p = { x: e.clientX, y: e.clientY }
+      down = p
+      touches.set(e.pointerId, p)
+      el.setPointerCapture(e.pointerId)
+      drag = false
+      if (touches.size >= 2) {
+        lastDist = td()
+        drag = true
+      }
+    }
+    el.onpointermove = (e) => {
+      this.pointer = { x: e.clientX, y: e.clientY }
+      if (down && touches.has(e.pointerId)) {
+        touches.set(e.pointerId, this.pointer)
+        if (touches.size >= 2) {
+          const d = td()
+          if (d.d > 10 && lastDist.d > 10) {
+            w.pan(lastDist.x - d.x, lastDist.y - d.y)
+            const turn = d.angle - lastDist.angle
+            w.angle += Math.atan2(Math.sin(turn), Math.cos(turn))
+            w.wheel(lastDist.d / d.d, d.x, d.y)
+          }
+          lastDist = d
+          drag = true
+          return
+        }
+        let dx = down.x - e.clientX,
+          dy = down.y - e.clientY
+        if (drag || Math.hypot(dx, dy) > 4) {
+          drag = true
+          if (e.buttons === 2) {
+            w.opening = false
+            w.angle += dx * 0.006
+          } else w.pan(dx, dy)
+          down = this.pointer
+        }
+      }
+      this.hover = this.find(e)?.id
+      el.style.cursor = this.aim ? 'crosshair' : drag ? 'grabbing' : this.hover ? 'pointer' : 'grab'
+    }
+    el.onpointercancel = () => {
+      touches.clear()
+      down = null
+    }
+    el.onpointerup = (e) => {
+      touches.delete(e.pointerId)
+      if (touches.size) {
+        down = [...touches.values()][0]
+        return
+      }
+      if (!drag && down) {
+        let p = w.point(e.clientX, e.clientY)
+        if (e.button === 2) {
+          this.aim = false
+          this.orders()
+        } else if (this.aim) this.setGoal(p)
+        else {
+          let hit = this.find(e)
+          this.selected = hit?.friend ? hit.id : null
+          this.intelId = hit && !hit.friend ? hit.id : null
+          this.nextHud = -1
+        }
+      }
+      down = null
+      drag = false
+    }
+    $('#map').onclick = (e) => {
+      const r = e.target.getBoundingClientRect(),
+        p = { x: ((e.clientX - r.left) / r.width) * 164 - 82, z: ((e.clientY - r.top) / r.height) * 110 - 55 }
+      if (this.aim) this.setGoal(p)
+      else w.moveTo = p
+    }
+  }
+  find(e) {
+    return this.hits.find((q) => Math.abs(q.x - e.clientX) < 16 && Math.abs(q.y - e.clientY) < 14)
+  }
+  setGoal(p) {
+    if (Math.abs(p.x) > 82 || Math.abs(p.z) > 55) {
+      this.app.toast('请选择白色边界以内的地域')
+      return
+    }
+    this.aim = false
+    const g = this.s.nav.free(p)
+    this.send({
+      mission: this.pending.mission === 'withdraw' ? 'take' : this.pending.mission,
+      goal: { x: g.x, z: g.z },
+    })
+  }
+  send(patch) {
+    if (patch.mission || patch.style || patch.goal || patch.window != null) patch.group ??= this.selectedGroup
+    if (
+      !this.s.tick &&
+      !patch.plan &&
+      (patch.mission || patch.style || patch.goal) &&
+      patch.mission !== 'withdraw' &&
+      !patch.window &&
+      !this.pending.window
+    ) {
+      const data = this.draft()
+      movedPlan(data, patch)
+      this.submitPlan(data)
+      this.app.sound.ui('order')
+      const { group, mission, style, goal, auto, ...other } = patch
+      if (!Object.keys(other).length) return
+      patch = other
+    }
+    this.commandLog.push({ tick: this.s.tick, patch })
+    this.s.order(patch)
+    this.calcOrder()
+    this.app.sound.ui('order')
+    this.orders()
+    this.nextHud = -1
+    this.save()
+  }
+  change(k, v) {
+    if (k === 'window') v = Number(v)
+    if (k === 'mission' && v === 'withdraw') {
+      this.app.confirm(
+        '全线撤退',
+        '所有编组将脱离接触。命令确认后 18 秒结束本场，并按失利结算。期间可改令。',
+        '确认撤退',
+        () => this.send({ mission: v, window: 0, group: 'all' }),
+      )
+      this.orders()
+      return
+    }
+    if (k === 'mission' && ['repair', 'capture'].includes(v)) {
+      this.send({
+        mission: v,
+        priority: v === 'repair' ? 'repair' : 'loot',
+        forward: true,
+        ...(v === 'capture' ? { salvage: true } : {}),
+      })
+      this.app.toast(v === 'repair' ? '维修优先 · 已允许工兵前出' : '缴获优先 · 已授权工兵检查弃车')
+      return
+    }
+    if (k === 'group') {
+      this.selectedGroup = v
+      this.calcOrder()
+      this.orders()
+      return
+    }
+    this.send({ [k]: v })
+  }
+  orders() {
+    const o = this.pending,
+      s = this.s
+    const at = s.objectives.find((t) => dist(o.goal, t) < 1)
+    let tab = this.tab,
+      html =
+        tab === 0
+          ? `<div class="briefbar"><span>${icon('flag', 15)} 任务指令</span><small>${doc[s.doctrine[0]][0]}</small></div>
+  <div class="pair split">${select('mission', o.mission)}${select('group', o.group)}</div>
+  <div class="pair pick">${btn('aim', icon('pin', 15) + (this.aim ? '取消选点' : at ? at.code + ' · ' + at.name : '设点 ' + xy(o.goal)), this.aim ? 'active' : '', '点击后在地图上选择任务目标')}${ib('homeGoal', 'reset', '恢复自动夺点')}</div>
+  <div class="sub">战术风格</div>
+  <div class="styles">${Object.entries(plan.style[1])
+    .map(([k, v]) => btn('style/' + k, v, o.style === k ? 'active' : ''))
+    .join('')}</div>
+  ${menu('roe', o)}${menu('priority', o)}${opts('reserve', o)}`
+          : tab === 1
+            ? `<div class="briefbar"><span>${icon('settings', 15)} 常设指令</span><small>SOP</small></div>${menu('fire', o)}${menu('window', o)}${['fpv', 'salvage', 'forward', 'relocate'].map((k) => opts(k, o)).join('')}<p class="hint">仅对本方授权范围生效。自动火力仍需通过情报和安全距离检查。</p>`
+            : '<div id="tabdata"></div>'
+    $('#orders').innerHTML =
+      `<div class="tabs">${['任务', '授权', '编组', '后勤'].map((t, i) => btn('tab/' + i, t, tab === i ? 'current' : '')).join('')}${ib('collapse', this.collapsed ? 'add' : 'minus', '收放面板')}</div>
+  ${this.collapsed ? '' : btn('planner', icon('map', 16) + (s.tick ? '战术图 · 调整计划' : '推演部署 · 调整编组') + '<kbd>P</kbd>', 'planopen')}
+  <div class="orderbody" ${this.collapsed ? 'hidden' : ''}>${html}</div><div id="delivery"></div>`
+    this.nextHud = -1
+  }
+  speed() {
+    setHTML(
+      $('.speedbar'),
+      ib(
+        'pause',
+        this.paused ? 'play' : 'pause',
+        this.paused ? '开始 / 继续 · 空格' : '暂停 · 空格',
+        this.paused ? 'accent' : '',
+      ) +
+        speedList
+          .map((r, i) => btn('rate/' + r, r + '×', this.rate === r ? 'active' : '', '速度 · ' + (i + 1)))
+          .join(''),
+    )
+    setHTML(
+      $('#playbar'),
+      this.paused
+        ? `<div class="pausebox">${this.played ? '<b>战术暂停</b><span>可继续下达指令</span>' : '<b>部署阶段</b><span>各组将按计划自主行动</span>'}${btn('pause', (this.played ? '继续行动' : '开始行动') + icon('play', 15), 'primary', '空格')}</div>`
+        : '<div id="tips"></div>',
+    )
+  }
+  pause(value = !this.paused) {
+    this.paused = value
+    this.played = true
+    this.keys = {}
+    this.app.sound.scene(value ? 'paused' : 'battle')
+    this.speed()
+    this.save()
+  }
+  layerMenu() {
+    setHTML(
+      $('#layerbar'),
+      icon('layers', 15) +
+        '<select aria-label="调试图层" id="layer">' +
+        Object.entries(layers)
+          .map(
+            ([k, v]) =>
+              '<option ' + (k === this.layer ? 'selected' : '') + ' value="' + k + '">' + v + '</option>',
+          )
+          .join('') +
+        '</select>' +
+        btn('front', '战线', this.front ? 'active' : ''),
+    )
+    setHTML(
+      $('#fogslot'),
+      btn(
+        'fog',
+        icon(this.fogMode === 0 ? 'fog' : 'eye', 16) + ['战争迷雾', '无雾层', '全图观察'][this.fogMode],
+        this.world.fog ? 'fogbutton' : 'fogbutton danger',
+        '切换迷雾 · F · 士兵始终依靠自身视野',
+      ),
+    )
+  }
+  info() {
+    let s = this.s,
+      u = s.units.find((t) => t.id === this.selected && t.side === 0),
+      e = this.world.known.find((i) => i.id === this.intelId)
+    if (!this.world.fog && this.intelId) u = s.units.find((t) => t.id === this.intelId)
+    const close = ib('clear', 'close', '关闭详情')
+    return u
+      ? `<div class="pair"><h3>${u.side ? '敌方 · ' : ''}${u.name}　<em>${names[u.role]}</em></h3>${close}</div>
+  <b class="cyan">${u.state}　${u.n}/${u.maxN}</b>
+  <p class="note">${u.reason || '等待情况更新'}</p>
+  ${u.side ? '' : '<p style="color:var(--gold)">' + (plan.group[1][u.groupKey] || '独立行动') + (u.role === 'supply' ? ' · 载弹 ' + Math.floor(u.supplyAmmo) + ' · 燃料 ' + Math.floor(u.supplyFuel) : u.role === 'apc' ? ' · 燃料 ' + u.fuel.toFixed(1) : '') + '</p>'}
+  ${u.work ? meter(u.work, 'cyan') : ''}
+  <div class="duo">${fields({ 通信: pct(u.link), 士气: pct(u.morale), 疲劳: pct(u.fatigue), 压制: pct(u.suppression), 掩体: pct(u.cover), 负重: pct(u.load), 弹药: u.ammo, 战力: pct(Math.max(0, (u.n - 1 + u.hp / 100) / Math.max(1, u.maxN))) })}</div>
+  <div class="note">${u.tier} · ${u.degrade || '集结中'} · ${plan.style[1][u.style] || '自动'}</div><div class="note">${u.carry ? carryName[u.carry] : u.cargo ? '携行战利品 ' + u.cargo : u.replan || '阵位就绪'}</div>
+  ${u.link < 0.35 ? '<div class="danger">弱链路 · 协同受限</div>' : ''}
+  ${u.side ? '<div class="danger">全图观察 · 对方数据</div>' : btn('follow/' + u.id, icon('scope', 14) + '定位小队', 'flat')}`
+      : e
+        ? `<div class="pair"><h3 class="danger">情报 / ${names[e.role]}</h3>${close}</div>${fields({ 情报源: e.source, 置信度: pct(e.confidence), 最后报告: clock(e.time), 坐标: xy(e) })}<p class="note">${s.t - e.time > 1.25 ? '已丢失接触，标记为最后位置。' : '接触中，情报正在更新。'}</p>`
+        : ''
+  }
+  hud() {
+    const s = this.s,
+      w = this.world,
+      o = s.objectives.find((v) => !v.taken) || s.objective,
+      r = s.resources[0],
+      q = s.queue.filter((v) => !v.side),
+      cmd = s.command[0],
+      t = s.t
+    const known = w.known.filter((e) => !e.disabled)
+    if (!q.length && !this.aim && !this.collapsed && this.tab === 0) {
+      const current =
+        this.selectedGroup === 'all' ? s.orders[0] : s.plans[0].groups.find((g) => g.key === this.selectedGroup)
+      if (
+        current &&
+        (dist(current.goal, this.pending.goal) > 0.1 || current.mission !== this.pending.mission)
+      ) {
+        this.calcOrder()
+        const site = s.objectives.find((v) => dist(v, current.goal) < 1)
+        setHTML(
+          $('#orders [data-act="aim"]'),
+          icon('pin', 15) + (site ? site.code + ' · ' + site.name : '设点 ' + xy(current.goal)),
+        )
+      }
+    }
+    setHTML($('#elapsed'), clock(t))
+    livePanel(
+      $('#targets'),
+      s.objectives
+        .map((v, i) =>
+          btn(
+            'target/' + i,
+            '<b>' +
+              v.code +
+              '</b><span>' +
+              pct(v.progress) +
+              '</span><i style="width:' +
+              pct(v.progress) +
+              '"></i>',
+            v.taken ? 'held' : '',
+            '定位' + v.name,
+          ),
+        )
+        .join(''),
+    )
+    setHTML($('#network'), icon('signal', 17) + pct(cmd.link) + (cmd.ew ? ' 干扰' : ''))
+    setHTML(
+      $('#delivery'),
+      '<div class="pair"><span class="' +
+        (q.length ? 'amber' : 'cyan') +
+        '">' +
+        (q.length ? '在途 ' + q.length + '　' + Math.max(0, q[0].eta - t).toFixed(1) + ' s' : '指令已确认') +
+        '</span>带宽 ' +
+        s.band[0] +
+        '/3</div>' +
+        (this.collapsed
+          ? ''
+          : q
+              .slice(0, 2)
+              .map((v) => '<div class="cut">' + v.text + '</div>')
+              .join('')),
+    )
+    if (this.tab === 2)
+      livePanel(
+        $('#tabdata'),
+        s.units
+          .filter((u) => u.side === 0 && !u.wreck)
+          .map((u) =>
+            btn(
+              'follow/' + u.id,
+              '<i class="dot ' +
+                (u.link < 0.34 || !live(u) ? 'bad' : '') +
+                '"></i><b>' +
+                (plan.group[1][u.groupKey]?.[0] || '·') +
+                ' / ' +
+                u.name +
+                '</b><span>' +
+                names[u.role] +
+                '</span><span>' +
+                u.state +
+                '</span>',
+              'roster ' + (u.id === this.selected ? 'active' : ''),
+            ),
+          )
+          .join(''),
+      )
+    if (this.tab === 3)
+      livePanel(
+        $('#tabdata'),
+        '<div class="duo">' +
+          fields(Object.fromEntries(Object.keys(amounts).map((k) => [amounts[k], Math.floor(r[k])]))) +
+          fields({
+            补给送达: s.stats[0].deliveries || 0,
+            前送弹药: s.stats[0].deliveredAmmo || 0,
+            乘员组: s.reserveCrew?.[0] ?? 1,
+            伤员: s.stats[0].wounded,
+            后送: s.stats[0].evacuated,
+            缴获: s.stats[0].captured,
+            维修: s.stats[0].repaired,
+          }) +
+          '</div><hr>' +
+          s.units
+            .filter((u) => u.side === 0 && ['supply', 'tow', 'engineer', 'medic', 'hq'].includes(u.role))
+            .map((u) =>
+              btn(
+                'follow/' + u.id,
+                '<div class="pair"><b>' +
+                  u.name +
+                  '</b>' +
+                  u.state +
+                  '</div>' +
+                  meter(u.role === 'supply' ? u.transfer || u.supplyAmmo / 64 : u.work || u.link, 'cyan'),
+                'supportrow',
+              ),
+            )
+            .join(''),
+      )
+    livePanel($('#info'), this.info())
+    const log = s.logs.filter((l) => l.side !== 1)
+    setHTML(
+      $('#rlog'),
+      '<div class="pair"><span class="row">' +
+        icon('radio', 14) +
+        ' 战场通信</span>' +
+        btn('logs', '全部记录 ' + icon('chevron', 13), 'link') +
+        '</div>' +
+        log
+          .slice(-3)
+          .reverse()
+          .map(
+            (l) =>
+              '<div class="cut lv' +
+              l.level +
+              '" title="' +
+              l.text +
+              '"><time>' +
+              clock(l.t) +
+              '</time>' +
+              l.text +
+              '</div>',
+          )
+          .join(''),
+    )
+    const req = s.requests.find((r) => r.side === 0 && r.decision == null)
+    const prompt = req
+      ? [
+          '火力待批 · ' + Math.ceil(req.expires - t) + ' 秒',
+          req.text,
+          btn('accept/' + req.id, '批准', 'primary') + btn('deny/' + req.id, '否决'),
+        ]
+      : this.prompt && this.prompt.end > t
+        ? this.prompt.item
+        : null
+    livePanel(
+      $('#decision'),
+      prompt
+        ? '<div class="panel signal"><div class="pair"><strong>' +
+            prompt[0] +
+            '</strong>' +
+            (req ? '' : ib('dismiss', 'close', '关闭')) +
+            '</div><p>' +
+            prompt[1] +
+            '</p><div class="row">' +
+            prompt[2] +
+            '</div></div>'
+        : '',
+    )
+    const warn =
+      cmd.retreat != null
+        ? '撤退倒计时 ' + Math.max(0, Math.ceil(18 - t + cmd.retreat)) + ' 秒 · 改令可取消'
+        : '控制 ' +
+          s.objectives.filter((v) => v.taken).length +
+          ' / 3　' +
+          (this.aim
+            ? '点击地图设置目标'
+            : $('#battle').classList.contains('handheld')
+              ? '点推演调整计划'
+              : '自由夺点 · P 调整计划')
+    setHTML(
+      $('#tips'),
+      btn('target', icon('flag', 14) + warn, 'tipline') +
+        '<small>' +
+        (this.layer === 'cost'
+          ? '蓝色通行顺畅 · 红色通行成本高'
+          : this.layer === 'link'
+            ? '蓝色链路正常 · 红色链路衰减'
+            : known.length
+              ? '敌情 ' + known.length + ' 条　 ·　当前可见'
+              : '滚轮缩放　拖动平移　Q / E 旋转') +
+        '</small>',
+    )
+    const corners = [
+      [0, 0],
+      [w.w, 0],
+      [w.w, w.h],
+      [0, w.h],
+    ].map(([x, y]) => w.point(x, y))
+    setHTML(
+      $('#mapkeys'),
+      '<span class="cyan">▰ 我方</span><span class="danger">◆ 对方</span><span class="amber">◇ 目标</span>',
+    )
+    if (!this.hide)
+      chart($('#map'), 'mini', s, {
+        corners,
+        fog: w.fog,
+        shade: w.shade,
+        visible: (u) => w.visible(u),
+        routes: this.routes(),
+        selected: this.selected,
+      })
+  }
+  alerts() {
+    const s = this.s,
+      t = s.t
+    const messages = s.logs.slice(this.ack).filter((l) => l.side === 0 && l.level > 1)
+    this.ack = s.logs.length
+    let importance = messages.length > 0
+    if ((!this.prompt || this.prompt.end < t) && this.pending.mission !== 'withdraw') {
+      const offer = (key, title, note, command, verb) => {
+        if (this.startAlerts.has(key)) return false
+        this.startAlerts.add(key)
+        this.prompt = {
+          end: t + 16,
+          item: [title, note, btn(command, verb, 'smallaction') + btn('dismiss', '维持原令', 'link')],
+        }
+        return (importance = true)
+      }
+      const o = this.pending
+      if (
+        t > 20 &&
+        s.stats[0].wounded > s.stats[0].evacuated &&
+        o.priority !== 'medical' &&
+        offer(
+          'med',
+          '救护资源调度',
+          '出现待后送伤员。提高救治优先级会占用部分作战人力。',
+          'urgent/medical',
+          '救治优先',
+        )
+      ) {
+      } else if (
+        t > 35 &&
+        !o.reserve &&
+        !s.objectives.some((v) => v.taken) &&
+        offer(
+          'res',
+          '预备队待命',
+          '目标尚未稳固。现在投入北风组，或为后续反击保留兵力。',
+          'switch/reserve',
+          '投入预备队',
+        )
+      ) {
+      } else if (
+        t > 44 &&
+        o.priority !== 'repair' &&
+        s.units.some((u) => u.name === '磐石' && u.side === 0 && u.disabled) &&
+        o.forward &&
+        s.resources[0].parts >= 2 &&
+        offer(
+          'armor',
+          '装甲与后送争用人力',
+          '磐石失去动力。提高维修优先级会占用工兵和拖救资源。',
+          'urgent/repair',
+          '维修优先',
+        )
+      ) {
+      } else if (
+        t > 60 &&
+        !o.relocate &&
+        s.command[0].link < 0.78 &&
+        offer(
+          'link',
+          '前沿通信衰减',
+          '前移指挥所可缩短链路，同时增加指挥节点暴露风险。',
+          'switch/relocate',
+          '前移指挥所',
+        )
+      ) {
+      } else if (t > 225 && s.objectives.filter((v) => v.taken).length < 2 && o.style !== 'assault')
+        offer(
+          'push',
+          '行动时间收紧',
+          '尚有多个据点未拿下。加快推进会提高暴露风险。',
+          'style/assault',
+          '转为突击',
+        )
+    }
+    if (importance && t - this.lastAlert > 9) {
+      this.lastAlert = t
+      this.app.sound.ui('alert')
+      if (this.app.opt.pace === 'pause') this.pause(true)
+      if (this.app.opt.pace === 'slow' && this.rate > 1) {
+        this.rate = 1
+        this.speed()
+        this.app.toast('关键情况 · 已降至正常速度')
+      }
+    }
+  }
+  frame(wall) {
+    const s = this.s
+    this.time += wall
+    const before = s.t
+    if (!this.paused) {
+      this.accum += wall * this.rate
+      while (this.accum >= 0.1 && !this.paused && !s.result) {
+        this.accum -= 0.1
+        const len = s.queue.length,
+          win = s.orders[0].window
+        s.step()
+        this.remember()
+        if (s.tick % 80 === 0) this.save()
+        if (len !== s.queue.length || win !== s.orders[0].window) {
+          this.calcOrder()
+          if (win !== s.orders[0].window) this.orders()
+        }
+        this.alerts()
+      }
+    }
+    if (s.result) {
+      this.app.finish(this)
+      return
+    }
+    const motion = Object.keys(this.keys).length ? this.keys : null
+    this.world.draw(s.t - before, wall, motion, this.paused ? s.t - before : wall * this.rate)
+    if (this.time > this.nextHud) {
+      this.hud()
+      this.nextHud = this.time + 0.2
+    }
+    plot(this)
+  }
+  key(e) {
+    if (e.repeat) return
+    if (e.code === 'Escape') {
+      if (this.aim) {
+        this.aim = false
+        this.orders()
+      } else if (this.selected || this.intelId) this.act('clear')
+      else if (this.hide) this.act('hide')
+      else this.app.options()
+      return
+    }
+    const act = {
+      Space: 'pause',
+      KeyF: 'fog',
+      KeyP: 'planner',
+      KeyH: 'fieldHelp',
+      Tab: 'hide',
+      KeyL: 'logs',
+      KeyR: 'resetCamera',
+      KeyG: 'aim',
+      KeyC: 'target',
+      Digit1: 'rate/0.5',
+      Digit2: 'rate/1',
+      Digit3: 'rate/2',
+      Digit4: 'rate/4',
+    }[e.code]
+    if (act) {
+      e.preventDefault()
+      this.app.action(act)
+      return
+    }
+    if (['KeyW', 'KeyS', 'KeyA', 'KeyD', 'KeyQ', 'KeyE'].includes(e.code)) this.keys[e.code] = 1
+  }
+  act(key, param) {
+    const w = this.world,
+      s = this.s
+    this.nextHud = -1
+    switch (key) {
+      case 'pause':
+        this.pause()
+        break
+      case 'rate':
+        this.rate = Number(param)
+        this.pause(false)
+        break
+      case 'aim':
+        this.aim = !this.aim
+        this.orders()
+        break
+      case 'planner':
+        this.app.planner = new Planner(this)
+        break
+      case 'target': {
+        this.focusId = param == null ? ((this.focusId ?? -1) + 1) % 3 : Number(param)
+        const target = s.objectives[this.focusId]
+        if (this.aim) this.setGoal(target)
+        else {
+          w.moveTo = { x: target.x, z: target.z }
+          this.app.toast(target.code + ' · ' + target.name + '　' + pct(target.progress))
+        }
+        break
+      }
+      case 'homeGoal': {
+        this.aim = false
+        const goal = s.nextSite()
+        this.send({ mission: 'take', goal: { x: goal.x, z: goal.z }, auto: true, window: 0 })
+        break
+      }
+      case 'switch':
+        this.change(param, !this.pending[param])
+        this.prompt = null
+        break
+      case 'style':
+        this.change('style', param)
+        this.prompt = null
+        break
+      case 'urgent':
+        this.change('priority', param)
+        this.prompt = null
+        break
+      case 'dismiss':
+        this.prompt = null
+        break
+      case 'accept':
+      case 'deny': {
+        const yes = key === 'accept',
+          id = Number(param)
+        s.resolve(id, yes)
+        this.commandLog.push({ tick: s.tick, id, yes })
+        this.app.sound.ui('order')
+        this.save()
+        break
+      }
+      case 'front':
+        this.front = !this.front
+        this.layerMenu()
+        break
+      case 'fog':
+        this.fogMode = (this.fogMode + 1) % 3
+        w.fog = this.fogMode !== 2
+        w.shade = this.fogMode === 0
+        this.intelId = null
+        if (!w.fog) this.foff = true
+        this.save()
+        w.refreshFog()
+        this.layerMenu()
+        this.app.toast(
+          [
+            '战争迷雾 · 隐藏未发现的敌军',
+            '无雾层 · 未发现的敌军仍隐藏',
+            '全图观察 · 仅玩家可见全场，双方士兵仍需侦察',
+          ][this.fogMode],
+        )
+        break
+      case 'tab':
+        this.tab = Number(param)
+        this.collapsed = false
+        this.orders()
+        break
+      case 'collapse':
+        this.collapsed = !this.collapsed
+        this.orders()
+        break
+      case 'clear':
+        this.selected = this.intelId = null
+        break
+      case 'follow':
+        this.selected = Number(param)
+        this.intelId = null
+        w.moveTo = s.units.find((u) => u.id === this.selected)
+        break
+      case 'zoomIn':
+      case 'zoomOut':
+        w.wheel(key === 'zoomIn' ? 0.76 : 1.32, w.w / 2, w.h / 2)
+        break
+      case 'resetCamera':
+        w.resetCamera()
+        break
+      case 'hide':
+        this.hide = !this.hide
+        $('#battle').classList.toggle('clean', this.hide)
+        break
+    }
+  }
+}

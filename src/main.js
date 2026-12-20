@@ -1,0 +1,769 @@
+import { Battle } from './battle.js'
+import { Sound } from './audio.js'
+import { makeMap } from './map.js'
+import { chart, objectives } from './chart.js'
+import { fresh, after, procurement } from './campaign.js'
+import {
+  $,
+  $$,
+  btn,
+  ib,
+  icon,
+  mark,
+  clock,
+  pct,
+  pad,
+  doc,
+  theaters,
+  amounts,
+  meter,
+  setHTML,
+  caption,
+} from './ui.js'
+const game = $('#game'),
+  modal = $('#modal')
+function read(key, def) {
+  try {
+    return JSON.parse(localStorage.getItem((key === 'settings' ? 'gl1.' : 'gl2.') + key)) ?? def
+  } catch {
+    return def
+  }
+}
+function write(key, val) {
+  try {
+    localStorage.setItem((key === 'settings' ? 'gl1.' : 'gl2.') + key, JSON.stringify(val))
+    return true
+  } catch {
+    return false
+  }
+}
+const clone = (v) => structuredClone(v)
+const inventory = (c) =>
+  '<div class="inventory">' +
+  Object.keys(amounts)
+    .map((k) => '<div>' + amounts[k] + '<b>' + Math.floor(c.resources[k]) + '</b></div>')
+    .join('') +
+  '</div>'
+const table = (log) =>
+  '<div class="loglist">' +
+  log
+    .map(
+      (l) =>
+        '<div class="logrow lv' +
+        l.level +
+        '"><time>' +
+        clock(l.t) +
+        '</time><span>' +
+        l.text +
+        '</span></div>',
+    )
+    .join('') +
+  '</div>'
+const homeStrip = () =>
+  '<div class="tools">' +
+  ib('volume', app.opt.volume ? 'sound' : 'mute', '切换声音') +
+  ib('fullscreen', 'expand', '切换全屏') +
+  '</div>'
+const dl =
+  location.protocol.startsWith('http') && !location.pathname.endsWith('Grayline.html')
+    ? '<a href="Grayline.zip" download class="download">' + icon('download', 16) + ' 下载离线版和源码</a>'
+    : ''
+const app = {
+  sound: new Sound(),
+  opt: read('settings', { volume: 0.6, quality: matchMedia('(pointer:coarse)').matches ? 0 : 1, pace: 'slow' }),
+  save: read('save', null),
+  mode: 'menu',
+  toast(t) {
+    $('#toast').innerText = t
+    $('#toast').classList.add('visible')
+    clearTimeout(this.timer)
+    this.timer = setTimeout(() => $('#toast').classList.remove('visible'), 2900)
+  },
+  store() {
+    if (!write('save', this.save) && !this.storageWarn) {
+      this.storageWarn = true
+      this.toast('本地存储不可用，进度将保留到关闭页面。')
+    }
+  },
+  saveBattle(b) {
+    this.save = { kind: 'battle', c: this.c, b }
+    this.store()
+  },
+  close() {
+    this.planner?.dispose()
+    this.planner = null
+    modal.replaceChildren()
+    this.onYes = null
+    this.dialogName = null
+    this.b?.resize()
+  },
+  dialog(title, body, key = 'dialog') {
+    this.dialogName = key
+    if (this.b) {
+      this.b.keys = {}
+      this.sound.scene('paused')
+    }
+    modal.innerHTML =
+      '<section class="sheet"><header><h2>' +
+      title +
+      '</h2>' +
+      ib('close', 'close', '关闭') +
+      '</header>' +
+      body +
+      '</section>'
+  },
+  confirm(title, text, ok, cb) {
+    this.dialog(
+      title,
+      '<p>' +
+        text +
+        '</p><div class="actions">' +
+        btn('close', '取消', 'ghost') +
+        btn('yes', ok, 'primary') +
+        '</div>',
+      'confirm',
+    )
+    this.onYes = cb
+  },
+  dispose() {
+    if (this.b) {
+      this.b.world.dispose()
+      this.b = null
+    }
+    this.close()
+    this.reportData = null
+    this.replaying = false
+  },
+  menu() {
+    this.dispose()
+    this.mode = 'menu'
+    this.sound.scene('menu')
+    const resume = this.save && this.save.kind !== 'done'
+    game.innerHTML = `<main class="splash">
+  <div id="art"></div><div id="grain"></div><div class="fogveil"></div>
+  <div class="splashbar"><span>${mark} 灰线行动 <b>/</b> <small>OP. GRAYLINE</small></span>${homeStrip()}</div>
+  <div class="menublock">
+   <div class="eyebrow"><i></i>现代战争</div>
+   <h1>灰线</h1><div class="latin">GRAYLINE</div>
+   <div class="menuactions">
+    ${btn(resume ? 'continue' : 'new', '<span>' + icon('play', 18) + (resume ? '继续战役' : '开始战役') + '</span>' + icon('next', 24), 'primary launch')}
+    ${resume ? btn('new', icon('reset') + '新战役', 'menulink') : ''}
+    ${btn('help', icon('book') + '指挥手册', 'menulink')}
+    ${btn('options', icon('settings') + '游戏设置', 'menulink')}
+   </div>
+  </div>
+  <footer class="splashfoot"><span><i class="light"></i> 单人战役　<span class="muted">/　战术即时战略</span></span>${dl}<span class="mono version">GL–01　 /　 V 2.0</span></footer></main>`
+  },
+  restart() {
+    let seed = this.save ? Math.floor(Math.random() * 85000) + 1000 : 337
+    this.c = { ...fresh(seed), scale: 'large' }
+    this.save = { kind: 'brief', c: this.c }
+    this.store()
+    this.prepare()
+  },
+  resume() {
+    if (!this.save) return
+    this.c = this.save.c
+    if (this.save.kind === 'battle') this.launch(this.save.b)
+    else if (this.save.kind === 'report') this.launch(this.save.b, true)
+    else this.prepare()
+  },
+  prepare() {
+    this.dispose()
+    this.mode = 'brief'
+    this.sound.scene('menu')
+    this.draft = clone(this.c)
+    this.draft.sequence ??= 'ABC'
+    this.draft.spent = []
+    this.briefTab = this.c.history.length ? 'shop' : 'doctrine'
+    this.brief()
+  },
+  brief() {
+    let c = this.draft,
+      k = c.history.length,
+      st = theaters[c.theater],
+      old = this.c.doctrine
+    c.sequence ??= 'ABC'
+    const shop = this.briefTab === 'shop',
+      fee = Number(!!k && old !== c.doctrine),
+      budget = c.points - fee
+    game.innerHTML = `<main class="backdrop"><section class="room">
+  <header class="roomtop"><div class="row">${ib('menu', 'left', '返回主菜单')}${mark}<strong>前线指挥所</strong></div>
+  <div class="steps">${st.points.map((t, i) => '<span class="here"><b>' + 'ABC'[i] + '</b>' + t + '</span>').join('')}</div>
+  <div class="row">${ib('help', 'book', '指挥手册')}${ib('options', 'settings', '设置')}</div></header>
+  <div class="theaterbar"><div><small>战场</small>${Object.entries(theaters)
+    .map(([id, v]) => btn('theater/' + id, v.name, c.theater === id ? 'chosen' : ''))
+    .join(
+      '',
+    )}</div><div><small>兵力</small>${btn('scale/standard', '标准', c.scale === 'standard' ? 'chosen' : '')}${btn('scale/large', '加强', c.scale === 'large' ? 'chosen' : '')}</div></div>
+  <div class="briefgrid">
+   <section class="mapboard"><div class="briefhead">${caption('自由作战　 /　 164 × 110 m')}<h2>${st.name}</h2></div>
+   <p>${st.hint}</p>
+   <canvas class="chart" id="briefChart"></canvas>
+   <div class="maplegend"><label class="sequence">夺点顺序<select id="sequence" aria-label="自动夺点顺序">${['ABC', 'ACB', 'BAC', 'BCA', 'CAB', 'CBA'].map((seq) => '<option value="' + seq + '" ' + (seq === c.sequence ? 'selected' : '') + '>' + [...seq].join(' → ') + '</option>').join('')}</select></label><span>${icon('clock', 15)} 07:00</span></div>
+   <p class="note">点击地图选首攻点，部署时可分兵。占领三处据点，或占住一处并消灭敌方战斗分队。</p></section>
+   <section class="prep">
+    <div class="pair"><h3>战前准备</h3><span class="amber">整备点　<b>${budget}</b></span></div>
+    <div class="prepnav">${btn('prepare/doctrine', '指挥学说', shop ? '' : 'current')}${btn('prepare/shop', '物资整备', shop ? 'current' : '')}</div>
+    ${
+      shop
+        ? `<div class="shoplist">${procurement(c)
+            .map(([t, desc, price, ok], i) =>
+              btn(
+                'buy/' + i,
+                '<span>' + t + '<small>' + desc + '</small></span><b>− ' + price + '</b>',
+                'buy',
+                '',
+                !ok || price > budget ? 'disabled' : '',
+              ),
+            )
+            .join('')}</div>
+     <div class="pair"><span class="muted">待归队 ${c.hospital}　缴获车 ${c.garage ? 1 : 0}　已混编 ${c.secondArmor ? 1 : 0}</span>${btn('refund', '撤销整备', 'link')}</div>`
+        : '<div class="doctrines">' +
+          Object.entries(doc)
+            .map(([key, [name, desc]]) =>
+              btn(
+                'doctrine/' + key,
+                icon(key, 27) +
+                  '<span>' +
+                  name +
+                  '<small>' +
+                  desc +
+                  '</small></span>' +
+                  (c.doctrine === key ? icon('check') : ' '),
+                'doctrine ' + (c.doctrine === key ? 'chosen' : ''),
+                '',
+                k && key !== old && c.points < 1 ? 'disabled' : '',
+              ),
+            )
+            .join('') +
+          '</div><p class="hint">' +
+          (k ? '更换学说消耗 1 整备点。' : '选择默认的作战倾向，战中可随时调整战术风格。') +
+          '</p>'
+    }
+     <div class="readiness">${Object.entries({
+       兵力: c.strength,
+       士气: c.morale,
+       主车: c.armor,
+       中继: c.hqHealth,
+     })
+       .map(
+         ([label, n]) =>
+           '<div><div class="pair">' + label + '<b>' + pct(n) + '</b></div>' + meter(n, 'cyan') + '</div>',
+       )
+       .join('')}</div>
+     ${inventory(c)}
+   </section>
+  </div>
+  <footer class="briefbottom"><span class="muted mono">SEED　${c.seed}　 /　${k ? '第 ' + (k + 1) + ' 场' : '晨雾'}</span><span class="muted">可在战术图上编组、绘制路线与设置出发时间</span>${btn('deploy', '直接进入', 'ghost')}${btn('planStart', icon('map', 18) + '推演部署' + icon('next', 18), 'primary')}</footer></section></main>`
+    this.mapData = { map: makeMap(0, c.theater), stage: 0, theater: c.theater, sequence: c.sequence }
+    const drawBrief = () => chart($('#briefChart'), 'brief', this.mapData)
+    drawBrief()
+    const setSeq = (value) => {
+      c.sequence = value
+      this.mapData.sequence = value
+      $('#sequence').value = value
+      drawBrief()
+    }
+    $('#sequence').onchange = (e) => setSeq(e.target.value)
+    $('#briefChart').onclick = (e) => {
+      const r = e.currentTarget.getBoundingClientRect()
+      const x = ((e.clientX - r.left) / r.width - 0.5) * 164,
+        z = ((e.clientY - r.top) / r.height - 0.5) * 110
+      const site = objectives(this.mapData).find((o) => Math.hypot(o.x - x, o.z - z) < 11)
+      if (!site) return
+      setSeq(site.code + c.sequence.replace(site.code, ''))
+      this.toast('首攻 ' + site.code + ' · ' + site.name)
+    }
+  },
+  launch(saved, report = false, planFirst = false) {
+    this.dispose()
+    this.mode = 'loading'
+    this.sound.ui('start')
+    game.innerHTML =
+      '<main class="loading">' +
+      mark +
+      '<b>正在建立战场通信</b><span>' +
+      theaters[this.c.theater].name +
+      '</span><i></i></main>'
+    setTimeout(() => {
+      try {
+        this.mode = 'battle'
+        this.b = new Battle(this, saved?.cfg || this.c, saved)
+        if (this.b.s.result) this.finish(this.b)
+        else {
+          this.b.save()
+          if (planFirst) this.b.act('planner')
+        }
+      } catch (error) {
+        console.error(error)
+        this.menu()
+        this.dialog(
+          '未能载入战场',
+          '<p>战场需要 WebGL 2。请使用支持硬件加速的新版浏览器，并确认图形加速已开启。</p><p id="error"></p>' +
+            btn('close', '返回', 'primary'),
+        )
+        $('#error').textContent = error.message
+      }
+    }, 70)
+  },
+  finish(b) {
+    let s = b.s,
+      logs = b.commandLog
+    this.save = { kind: 'report', c: this.c, b: { cfg: b.cfg, log: logs, tick: s.tick, foff: b.foff } }
+    this.store()
+    this.mode = 'report'
+    $('#toast').classList.remove('visible')
+    this.sound.scene('report')
+    this.sound.ui(s.result.win ? 'win' : 'lose')
+    this.reportData = { history: b.history, trails: b.trails, until: s.t, selected: null }
+    this.s = s
+    this.foff = b.foff
+    this.reportTab = 'main'
+    this.next = after(this.c, s, b.foff)
+    this.b = null
+    b.world?.dispose()
+    this.report()
+  },
+  report() {
+    let s = this.s,
+      { win, reason } = s.result,
+      stats = s.stats[0],
+      held = s.objectives.filter((o) => o.taken).length
+    const statsRow = {
+      阵亡: stats.killed,
+      负伤: stats.wounded,
+      后送: stats.evacuated,
+      修复: stats.repaired,
+      前送补给: stats.deliveries || 0,
+    }
+    const tab = this.reportTab,
+      enemy = s.logs.filter(
+        (l) =>
+          l.side === 1 &&
+          /止损|投入预备队|有限反击|反攻|已确认 · 前移/.test(l.text) &&
+          !/命令在途|已确认 · 预备队/.test(l.text),
+      )
+    const logs = s.logs.filter((l) =>
+      tab === 'enemy'
+        ? l.side === 1
+        : l.side !== 1 &&
+          (tab === 'all' ||
+            (tab === 'main' && l.level > 0) ||
+            (tab === 'fire' &&
+              /火力|指引|迫击|批准|狙击|射击|发射|命中|无人机|引导|否决|友军|取消|FPV/.test(l.text)) ||
+            (tab === 'aid' && /伤|亡|排爆|工兵|修|补给|前送|缴获|白桦|筑垒|铁索|回收|抢救|转运/.test(l.text))),
+    )
+    const flow = this.reportData.history,
+      first = flow.find((x) => x.n > 0)
+    const peak = flow.reduce((best, p) => (p.progress > best.progress ? p : best), flow[0])
+    const linkLow = flow.reduce((low, p) => (p.link < low.link ? p : low), flow[0])
+    const delays = s.logs
+      .filter((l) => l.side === 0 && l.text.startsWith('已确认'))
+      .map((l) => parseFloat(l.text.split('延迟 ')[1]))
+      .filter(Number.isFinite)
+    const notes = [
+      first
+        ? clock(first.t) +
+          ' 首次进入目标区。最高平均控制度 ' +
+          pct(peak.progress) +
+          '（' +
+          clock(peak.t) +
+          '）。'
+        : '前锋未能进入据点。',
+      clock(linkLow.t) +
+        ' 通信最低 ' +
+        pct(linkLow.link) +
+        '。' +
+        (delays.length
+          ? '共确认 ' + delays.length + ' 道指令，最大延迟 ' + Math.max(...delays).toFixed(1) + ' 秒。'
+          : '全程按初始指令执行。'),
+      '炮弹消耗 ' +
+        (this.c.resources.shells - s.resources[0].shells) +
+        '，无人机消耗 ' +
+        (this.c.resources.drones - s.resources[0].drones) +
+        '，剩余备件 ' +
+        s.resources[0].parts +
+        '。',
+    ]
+    const highlights = logs.length ? table(logs) : '<p class="muted">该类别无记录</p>'
+    game.innerHTML = `<main class="backdrop"><section class="room report">
+   <header class="roomtop"><div class="row">${mark}<strong>战后复盘</strong>　<span class="muted">${theaters[this.c.theater].name}　/　控制 ${held} 处</span></div>
+    <small class="mono">${this.foff ? '全图观察记录　 /　 ' : ''}SEED　${s.seed}　·　${clock(s.t)}</small></header>
+   <div class="briefgrid">
+    <div class="paper">
+    <div class="pair"><h2>${win ? '区域已控制' : '行动失利'}</h2><span class="stamp ${win ? '' : 'redstamp'}">${win ? '任务完成' : '未达目标'}</span></div>
+    <p>${reason}。${s.objectives.map((o) => o.code + ' 点 ' + pct(o.progress)).join('　')}，我方平均士气 ${pct(s.command[0].morale)}。</p>
+    <canvas id="routeChart" class="chart"></canvas>
+    <div class="row scrub">${ib('replay', 'play', '播放轨迹')}<input id="scrub" aria-label="回放时间" type="range" min="0" max="${s.t}" step="0.1" value="${this.reportData.until}"><time id="cursor"></time>
+    <select id="trail" aria-label="编组路线"><option value="">全部路线</option>${this.reportData.trails
+      .filter((u) => u.path.length && !u.side)
+      .map(
+        (u) =>
+          '<option ' +
+          (this.reportData.selected === u.id ? 'selected' : '') +
+          ' value="' +
+          u.id +
+          '">' +
+          u.name +
+          '</option>',
+      )
+      .join('')}</select></div>
+    <div class="timelinebar" id="situation"></div>
+    </div>
+    <div class="record"><div class="stats">${Object.entries(statsRow)
+      .map(([k, n]) => '<div><b>' + n + '</b>' + k + '</div>')
+      .join('')}</div>
+    <p class="note">${enemy.length ? '对方动向　' + enemy.map((l) => clock(l.t) + ' ' + l.text).join('。') : '对方未发出反击或撤退指令。'}</p>
+    <div class="tabs">${Object.entries({ main: '要点', fire: '火力', aid: '保障', all: '全部', enemy: '敌方' })
+      .map(([k, t]) => btn('report/' + k, t, tab === k ? 'current' : ''))
+      .join('')}</div>
+    ${tab === 'main' ? '<div class="reportnotes">' + notes.map((n) => '<div>' + n + '</div>').join('') + '</div>' : ''}${highlights}</div>
+   </div>
+   <footer class="briefbottom">${btn('summary', '战役总结', 'link')}${btn('retry', icon('reset') + '重新推演', 'ghost')}${btn('next', '选择下一战场' + icon('next'), 'primary')}</footer>
+   </section></main>`
+    this.track()
+  },
+  track() {
+    const r = this.reportData
+    chart($('#routeChart'), 'report', this.s, r)
+    const h = (r.until >= this.s.t ? r.history.at(-1) : r.history[Math.floor(r.until)]) || r.history[0]
+    $('#situation').innerHTML =
+      '<span>平均控制度　<b>' +
+      pct(h.progress) +
+      '</b></span><span>区域战力　<b>' +
+      h.n.toFixed(1) +
+      ' / ' +
+      h.opp.toFixed(1) +
+      '</b>　我 / 敌</span><span>通信　<b>' +
+      pct(h.link) +
+      '</b></span>'
+    $('#cursor').textContent = clock(r.until)
+    $('#scrub').value = r.until
+    setHTML($('[data-act="replay"]'), icon(this.replaying ? 'pause' : 'play'))
+    if (this.replaying || r.until < this.s.t || $('.record .future')) {
+      const list = $$('.record .logrow')
+      let last
+      list.forEach((row) => {
+        const tm = row.querySelector('time').innerText
+        row.classList.toggle('future', tm > clock(r.until))
+        if (tm <= clock(r.until)) last = row
+      })
+      if (last) {
+        let p = last.parentElement
+        p.scrollTop = last.offsetTop - p.clientHeight * 0.64
+      }
+    }
+  },
+  summary() {
+    this.dispose()
+    this.mode = 'end'
+    this.save = { kind: 'done', c: this.c }
+    this.store()
+    const h = this.c.history,
+      won = h.filter((r) => r.win).length,
+      total = (k) => h.reduce((a, b) => a + b[k], 0)
+    game.innerHTML =
+      '<main class="backdrop end"><div class="sheet">' +
+      caption('GRAYLINE　 /　战役总结') +
+      '<h2>' +
+      (won === h.length ? '全线告捷' : won ? '局部突破' : '撤出战场') +
+      '</h2>' +
+      '<p>' +
+      h.length +
+      ' 次行动中完成 ' +
+      won +
+      ' 次任务。共阵亡 ' +
+      total('killed') +
+      ' 人，后送 ' +
+      total('evacuated') +
+      ' 人，缴获 ' +
+      total('captured') +
+      ' 辆装甲车。</p>' +
+      h
+        .map(
+          (r) =>
+            '<div class="history"><span>' +
+            theaters[r.theater].name +
+            '</span><time>' +
+            clock(r.t) +
+            '</time><b class="' +
+            (r.win ? 'cyan' : 'danger') +
+            '">' +
+            (r.win ? '完成' : '失利') +
+            (r.debug ? ' · 调试' : '') +
+            '</b></div>',
+        )
+        .join('') +
+      '<div class="actions">' +
+      btn('menu', '主菜单', 'ghost') +
+      btn('new', '新战役' + icon('next'), 'primary') +
+      '</div></div></main>'
+  },
+  help() {
+    this.dialog(
+      '指挥手册',
+      `<div class="manual">
+    <h3>01　部署与编组</h3><p>点击简报地图上的据点设为首攻目标，也可直接调整夺点顺序。选「推演部署」打开战术图，在「调整编组」里把小队分给四个组。点选集结点，依次点图或拖动画线，再指定任务和目标。手机可双指缩放，战场中双指旋转。直接进入后按播放键，部队会自主行动。</p>
+    <h3>02　自由夺点</h3><p>据点同时开放，守军从开局就在场。在半径 9 米内保持战力优势，控制度升至 100% 即可占领。被反击时，控制度跌破 52% 即失守。占领三个据点，或至少控制一处并消灭对方前线战斗力量，即可胜利。各据点都可能被反夺，时限为 7 分钟。</p>
+    <h3>03　临机改令</h3><p>随时按 P 暂停推演、调整路线。任务卡先选编组，再指定地域或任务。主界面顶部 A、B、C 可定位据点。指令需经通信链路确认。补给车自动向前线运送弹药与燃料，点「后勤」查看车组位置与送达次数。医疗、工程和拖救分队按授权自主支援。</p>
+    <h3>04　战场视野</h3><p>「战争迷雾」将未知区域遮暗，隐藏未发现的敌军。「无雾层」移除遮罩，敌情仍受侦察限制。「全图观察」向玩家显示双方位置，战报会注明。三种显示均保留双方士兵自己的视野和情报限制。</p>
+    <h3>05　存档与复盘</h3><p>「授权」可设间接火力审批。战后拖动时间轴查看双方轨迹。选择下一战场可带入剩余物资、人员与车况。每 8 秒和下令后自动保存，进度保存在当前浏览器。</p>
+    <div class="keygrid">${Object.entries({
+      移动: '拖动 / WASD',
+      旋转: '右拖 / Q E',
+      缩放: '滚轮 / 双指',
+      暂停: '空格',
+      切换速度: '1 至 4',
+      定位据点: 'C',
+      推演部署: 'P',
+      选择地域: 'G',
+      切换迷雾: 'F',
+      通信记录: 'L',
+      隐藏界面: 'Tab',
+      镜头复位: 'R',
+      菜单: 'Esc',
+    })
+      .map(([k, v]) => '<div class="pair">' + k + '<kbd>' + v + '</kbd></div>')
+      .join('')}</div></div>
+    <div class="actions">${btn('close', '返回' + icon('next'), 'primary')}</div>`,
+      'help',
+    )
+  },
+  options() {
+    const o = this.opt
+    this.dialog(
+      this.b ? '战术暂停' : '游戏设置',
+      `<div class="prefs"><label>总音量<input aria-label="总音量" type="range" value="${o.volume}" id="vol" min="0" max="1" step=".01"></label>
+   <label>关键事件<select id="pace"><option value="none">保持速度</option><option value="slow">加速时降至正常</option><option value="pause">自动暂停</option></select></label>
+   <label>画质 ${this.b ? '（下次载入生效）' : ''}<select id="quality"><option value="0">流畅</option><option value="1">标准</option><option value="2">精细</option></select></label></div>
+   <div class="actions">${ib('fullscreen', 'expand', '全屏')}${this.b ? btn('exit', '保存并返回主菜单', 'ghost') : ''}${btn('close', this.b ? '返回战场' : '完成', 'primary')}</div>`,
+      'settings',
+    )
+    $('#pace').value = o.pace
+    $('#quality').value = o.quality
+  },
+  action(str) {
+    const [k, p] = str.split('/')
+    const b = this.b
+    if (k !== 'pause') this.sound.ui('click')
+    switch (k) {
+      case 'continue':
+        this.resume()
+        break
+      case 'new':
+        if (this.save && this.save.kind !== 'done')
+          this.confirm('重新开始战役', '现有的战役进度会被新战役替换。', '开始新战役', () => this.restart())
+        else this.restart()
+        break
+      case 'help':
+      case 'fieldHelp':
+        this.help()
+        break
+      case 'options':
+        this.options()
+        break
+      case 'volume':
+        this.opt.volume = this.opt.volume ? 0 : 0.6
+        this.sound.setVolume(this.opt.volume)
+        write('settings', this.opt)
+        $('.tools').outerHTML = homeStrip()
+        break
+      case 'fullscreen':
+        ;(document.fullscreenElement
+          ? document.exitFullscreen()
+          : document.documentElement.requestFullscreen?.()
+        )?.catch(() => this.toast('当前窗口无法使用全屏'))
+        break
+      case 'close':
+        this.close()
+        if (b && !b.paused) this.sound.scene('battle')
+        break
+      case 'yes': {
+        let fn = this.onYes
+        this.close()
+        if (b && !b.paused) this.sound.scene('battle')
+        fn?.()
+        break
+      }
+      case 'exit':
+        b.save()
+        this.menu()
+        break
+      case 'menu':
+        this.menu()
+        break
+      case 'theater':
+      case 'scale':
+        this.draft[k] = p
+        this.brief()
+        break
+      case 'prepare':
+        this.briefTab = p
+        this.brief()
+        break
+      case 'doctrine':
+        this.draft.doctrine = p
+        this.brief()
+        break
+      case 'buy': {
+        let c = this.draft,
+          [, , cost, ok, fn] = procurement(c)[Number(p)]
+        if (ok && c.points >= cost) {
+          fn()
+          c.points -= cost
+          c.spent.push(p)
+          this.brief()
+        }
+        break
+      }
+      case 'refund':
+        this.draft = {
+          ...clone(this.c),
+          theater: this.draft.theater,
+          scale: this.draft.scale,
+          sequence: this.draft.sequence,
+        }
+        this.draft.spent = []
+        this.brief()
+        break
+      case 'planStart':
+      case 'deploy': {
+        this.c = this.draft
+        if (this.c.history.length && this.c.doctrine !== this.save.c.doctrine) this.c.points--
+        delete this.c.spent
+        this.launch(undefined, false, k === 'planStart')
+        break
+      }
+      case 'retry':
+        this.launch()
+        break
+      case 'report':
+        this.reportTab = p
+        this.report()
+        break
+      case 'replay':
+        if (this.reportData.until >= this.s.t) this.reportData.until = 0
+        this.replaying = !this.replaying
+        this.track()
+        break
+      case 'summary':
+        this.c = this.next
+        this.summary()
+        break
+      case 'next':
+        this.c = this.next
+        this.save = { kind: 'brief', c: this.c }
+        this.store()
+        this.prepare()
+        break
+      case 'logs': {
+        const s = b.s
+        this.dialog(
+          '通信与指挥记录',
+          '<p>当前带宽 ' +
+            s.band[0] +
+            '/3　·　士气 ' +
+            pct(s.command[0].morale) +
+            '　·　链路 ' +
+            pct(s.command[0].link) +
+            '</p>' +
+            s.queue
+              .filter((q) => q.side === 0)
+              .map(
+                (q) =>
+                  '<p class="amber">在途　' + q.text + '　' + Math.max(0, q.eta - s.t).toFixed(1) + ' 秒</p>',
+              )
+              .join('') +
+            table(s.logs.filter((l) => l.side !== 1).reverse()),
+          'logs',
+        )
+        break
+      }
+      default:
+        b?.act(k, p)
+    }
+  },
+}
+document.addEventListener('pointerdown', () => app.sound.unlock(), { once: true })
+document.addEventListener('keydown', () => app.sound.unlock(), { once: true })
+document.addEventListener('click', (e) => {
+  const bt = e.target.closest('[data-act]')
+  if (bt && !bt.disabled) {
+    bt.blur()
+    app.action(bt.dataset.act)
+  } else if (e.target === modal) app.action('close')
+})
+document.addEventListener('change', (e) => {
+  const t = e.target,
+    v = t.value
+  if (t.dataset.plan) app.b?.change(t.dataset.plan, v)
+  if (t.id === 'layer') {
+    app.b.layer = v
+    app.b.layerMenu()
+  }
+  if (t.id === 'trail') {
+    app.reportData.selected = v ? Number(v) : null
+    app.track()
+  }
+  if (t.id === 'quality' || t.id === 'pace') {
+    app.opt[t.id] = t.id === 'quality' ? +v : v
+    write('settings', app.opt)
+  }
+  t.blur()
+})
+document.addEventListener('input', (e) => {
+  const t = e.target
+  if (t.id === 'vol') {
+    app.opt.volume = +t.value
+    app.sound.setVolume(+t.value)
+    write('settings', app.opt)
+    if ($('.tools')) $('.tools').outerHTML = homeStrip()
+  }
+  if (t.id === 'scrub') {
+    app.replaying = false
+    app.reportData.until = +t.value
+    app.track()
+  }
+})
+document.addEventListener('keydown', (e) => {
+  if (app.dialogName) {
+    if (e.code === 'Escape') app.action('close')
+    return
+  }
+  if (e.target.closest('input,select')) return
+  if (app.b) app.b.key(e)
+  else if (e.code === 'Escape' && app.mode === 'brief') app.menu()
+})
+document.addEventListener('keyup', (e) => {
+  if (app.b) delete app.b.keys[e.code]
+})
+addEventListener('blur', () => {
+  if (app.b) app.b.keys = {}
+})
+addEventListener('pagehide', () => app.b?.save())
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && app.b && !app.b.paused) app.b.pause(true)
+})
+addEventListener('resize', () => {
+  if (app.b) app.b.resize()
+  else if (app.mode === 'brief') chart($('#briefChart'), 'brief', app.mapData)
+  else if (app.mode === 'report') app.track()
+})
+let last = performance.now()
+function frame(tm) {
+  let dt = Math.min(Math.max(0, (tm - last) / 1000), 0.5)
+  last = tm
+  if (!app.dialogName) {
+    if (app.b) app.b.frame(dt)
+    else if (app.replaying) {
+      app.reportData.until = Math.min(app.s.t, app.reportData.until + dt * 7)
+      if (app.reportData.until === app.s.t) app.replaying = false
+      app.track()
+    }
+  }
+  requestAnimationFrame(frame)
+}
+app.sound.setVolume(app.opt.volume)
+app.menu()
+requestAnimationFrame(frame)

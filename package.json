@@ -1,0 +1,16 @@
+{
+  "name": "grayline",
+  "version": "2.0.0",
+  "description": "现代战争 · 灰线 / 离线单人战术 RTS",
+  "scripts": {
+    "test": "node --test tests/campaign.test.js tests/freeplay.test.js tests/chart.test.js tests/motion.test.js tests/nav.test.js tests/plans.test.js tests/sim.test.js tests/support.mjs",
+    "build": "node build.mjs"
+  },
+  "license": "UNLICENSED",
+  "type": "module",
+  "dependencies": {
+    "esbuild": "0.25.5",
+    "three": "0.177.0"
+  },
+  "private": true
+}

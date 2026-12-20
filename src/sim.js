@@ -1,0 +1,1712 @@
+// Deterministic, local, fixed-clock simulation. No render or player visibility state is read here.
+import { defaultPlan, teams } from './orders.js'
+import { resupply, hasSupply } from './logistics.js'
+import { makeMap } from './map.js'
+import { Nav } from './nav.js'
+import { support, updateSupport } from './support.js'
+import { balance as B, weapons, selectStrategic, selectTactic, selectPosture } from './doctrine.js'
+const dt = 0.1,
+  d = (a, b) => Math.hypot(a.x - b.x, a.z - b.z),
+  P = (x, z) => ({ x, z }),
+  copy = (a) => P(a.x, a.z),
+  clamp = (x, l = 0, h = 1) => Math.min(h, Math.max(l, x)),
+  col = (s) => (s ? -1 : 1),
+  vehicle = (u) => ['apc', 'tow', 'supply'].includes(u.role),
+  live = (u) => u.n && !u.disabled && !u.wreck,
+  supportRole = (u) => ['medic', 'engineer', 'tow', 'supply'].includes(u.role),
+  fighter = (u) => ['rifle', 'reserve', 'apc'].includes(u.role),
+  vanguard = (u) => fighter(u) || u.role === 'scout',
+  pos = (s) => (s ? '东部' : '西部'),
+  nameOf = {
+    take: '夺取',
+    hold: '坚守',
+    recover: '回收',
+    repair: '维修',
+    capture: '缴获',
+    recon: '侦察',
+    withdraw: '撤退',
+    auto: '自主',
+    assault: '突击',
+    flank: '包抄',
+    smoke: '烟进',
+    steady: '稳扎',
+    free: '自主交战',
+    careful: '谨慎交战',
+    return: '仅还击',
+    manual: '人工裁决',
+    off: '禁止',
+    combat: '战斗',
+    medical: '后送',
+    loot: '缴获',
+  },
+  options = {
+    fire: '间瞄',
+    reserve: '预备队',
+    salvage: '缴获',
+    forward: '工兵前出',
+    relocate: '前移指挥所',
+    fpv: 'FPV',
+    priority: '优先',
+    style: '操典',
+    roe: '交战',
+  },
+  units = [
+    // role, callsign, strength, depth, lane, load, ammo, vision
+    ['rifle', '尖刀', 4, 35, 4, 0.34, 24, 27],
+    ['rifle', '铁砧', 4, 37, -6, 0.33, 24, 27],
+    ['scout', '夜枭', 2, 31, -2, 0.22, 14, 41],
+    ['sniper', '苍鹰', 2, 39, -12, 0.37, 11, 42],
+    ['mg', '雷鸣', 2, 39, 9, 0.48, 25, 31],
+    ['at', '长矛', 2, 43, -4, 0.44, 9, 34],
+    ['apc', '磐石', 1, 40, 0, 0, 22, 33],
+    ['mortar', '冬雷', 2, 47, 14, 0.49, 9, 22],
+    ['fpv', '游隼', 2, 45, -10, 0.35, 9, 24],
+    ['medic', '白桦', 2, 44, 6, 0.27, 12, 22],
+    ['engineer', '筑垒', 3, 39, 15, 0.42, 11, 23],
+    ['tow', '铁索', 1, 48, 9, 0, 0, 20],
+    ['reserve', '北风', 4, 48, -15, 0.34, 24, 27],
+    ['supply', '驼铃', 1, 47, 3, 0, 0, 18],
+    ['hq', '中继', 1, 49, -2, 0, 0, 25],
+  ]
+const reinforcements = [
+  ['rifle', '长风', 5, 37, 23, 0.33, 22, 27],
+  ['rifle', '霜刃', 5, 38, -23, 0.35, 22, 27],
+  ['rifle', '赤松', 5, 43, 29, 0.36, 22, 27],
+  ['mg', '苍雷', 4, 43, -31, 0.48, 23, 31],
+  ['at', '游骑', 4, 45, 21, 0.44, 10, 34],
+]
+const active = (u) => (fighter(u) || ['scout', 'sniper', 'mg', 'at'].includes(u.role)) && live(u)
+const defaults = { ammo: 180, parts: 6, med: 6, fuel: 20, shells: 5, drones: 2, smoke: 5 }
+function dispatchLabel(p) {
+  if (p.plan) return '更新战术编组与行进路线'
+  const ls = p.mission
+    ? [
+        nameOf[p.mission] +
+          (p.goal && p.mission !== 'withdraw'
+            ? ' (' + Math.round(p.goal.x) + ',' + Math.round(p.goal.z) + ')'
+            : ''),
+      ]
+    : []
+  if (p.group)
+    ls.push(
+      teams.find((t) => t.key === p.group)?.name || { vanguard: '前锋', support: '支援', all: '全队' }[p.group],
+    )
+  if (p.window != null) ls.push(p.window ? '时限 ' + p.window + ' 秒' : '持续执行')
+  for (const [k, v] of Object.entries(p))
+    if (options[k]) ls.push(options[k] + (nameOf[v] || (v ? '开放' : '关闭')))
+  return ls.slice(0, 3).join(' · ') || '调整任务范围'
+}
+const initSide = (f) => [f(0), f(1)]
+export class Sim {
+  constructor({
+    theater = 'village',
+    scale = 'standard',
+    sequence = 'ABC',
+    stage = 0,
+    seed = 123,
+    doctrine = 'maneuver',
+    resources = {},
+    strength = 1,
+    experience = 0,
+    intel = 0,
+    armor = 1,
+    secondArmor = 0,
+    hqHealth = 1,
+    morale = 0.9,
+  } = {}) {
+    this.seed = seed >>> 0
+    this.rand = this.seed
+    this.stage = stage
+    this.t = 0
+    this.tick = 0
+    this.theater = theater
+    this.scale = scale
+    this.prioritySequence = [...sequence].sort().join('') === 'ABC' ? sequence : 'ABC'
+    this.limit = 420
+    this.secureTime = 0
+    this.result = null
+    this.map = makeMap(stage, theater)
+    this.units = []
+    this.smokes = []
+    this.casualties = []
+    this.craters = []
+    this.effects = []
+    this.logs = []
+    const river = theater === 'river'
+    const names = river
+      ? [
+          [0, 0, '中央大桥'],
+          [20, -27, '北岸泵站'],
+          [23, 27, '南岸船坞'],
+        ]
+      : [
+          [0, 0, '桥头路口'],
+          [18, -19, '北侧粮站'],
+          [22, 20, '南线货场'],
+        ]
+    this.objectives = names.map(([x, z, name], i) => ({
+      code: 'ABC'[i],
+      x,
+      z,
+      name,
+      progress: 0,
+      taken: false,
+      friendly: 0,
+      enemy: 0,
+    }))
+    this.objective = this.objectives[0]
+    const span = river ? 62 : 47
+    this.bases = [P(-span, 0), P(span, 0)]
+    this.zones = initSide((s) => ({ x: -col(s) * (river ? 56 : 48), z: 0, w: river ? 38 : 44, d: 92 }))
+    this.doctrine = [doctrine, ['fortify', 'maneuver', 'fire'][stage]]
+    this.intel = [[], []]
+    this.queue = []
+    this.band = [3, 3]
+    this.requests = []
+    this.impacts = []
+    this.sequence = 1000
+    this.resources = [
+      { ...defaults, ...resources },
+      { ...defaults, drones: stage >= 2 ? 2 : 1, shells: stage ? 3 : 2 },
+    ]
+    this.stats = initSide(() => ({
+      killed: 0,
+      wounded: 0,
+      evacuated: 0,
+      captured: 0,
+      repaired: 0,
+      loot: 0,
+      deliveries: 0,
+      deliveredAmmo: 0,
+      deliveredFuel: 0,
+      shots: 0,
+      kills: 0,
+    }))
+    this.command = initSide(() => ({
+      link: 1,
+      morale: 1,
+      press: 0,
+      contact: 0,
+      retry: 0,
+      fireReady: 9,
+      smokeReady: 0,
+      droneReady: 4,
+      retreat: null,
+      staged: false,
+      ew: false,
+    }))
+    this.orders = initSide((s) => ({
+      goal: copy(this.objective),
+      mission: 'take',
+      style: 'auto',
+      roe: 'free',
+      fire: 'auto',
+      priority: this.doctrine[s] === 'preserve' ? 'medical' : 'combat',
+      reserve: false,
+      salvage: true,
+      forward: true,
+      fpv: true,
+      relocate: false,
+      group: 'all',
+      window: 0,
+    }))
+    this.sectors = initSide((s) => ({ vanguard: { ...this.orders[s] }, support: { ...this.orders[s] } }))
+    this.nav = new Nav(this)
+    for (let s = 0; s < 2; s++) {
+      const army = s ? clamp(0.65 + 0.08 * stage) : clamp(strength, 0.45, 1)
+      const roster = scale === 'large' ? units.concat(reinforcements) : units
+      for (const [i, t] of roster.entries()) {
+        let [role, name, n, x, z, load, ammo, sight] = t
+        let pos = P(-col(s) * (x + span - 47), z * col(s))
+        // Active defenders cover all three sectors at the beginning. No unit is spawned on capture.
+        const post = s ? { 0: 1, 1: 2, 2: 0, 15: 1, 16: 2, 17: 0 }[i] : null
+        if (post != null) {
+          const site = this.objectives[post]
+          pos = P(site.x + (i < 15 ? 5 : 7), site.z + (i < 15 ? -1.5 : 2))
+        }
+        const p = this.nav.free(pos, ['apc', 'tow', 'supply'].includes(role) ? 1.76 : 0.55)
+        let count = n > 2 ? Math.max(2, Math.round(n * army)) : n
+        const u = this.spawn(s, role, name, p, count, load, ammo, sight)
+        u.lane = z * col(s)
+        u.slot = i
+        u.post = post
+        u.origin = copy(p)
+        u.morale = s ? 0.83 : clamp(morale, 0.3, 1)
+        u.training = s ? 0.75 + stage * 0.04 : 1 + experience * 0.18
+        if (role === 'hq') u.hp = s ? 100 : Math.max(18, hqHealth * 100)
+        if (role === 'apc') {
+          u.hp = s ? 60 + stage * 14 : Math.max(5, armor * 100)
+          if (u.hp < 18) {
+            u.disabled = true
+            u.n = 0
+            u.state = '等待抢修'
+          }
+        }
+      }
+      if (!s && secondArmor > 0) {
+        const a = this.spawn(s, 'apc', '玄武', this.nav.free(P(-span - 4, 4), 1.76), 1, 0, 12, 32)
+        a.training = 0.77
+        a.hp = 100 * secondArmor
+        a.lane = 5
+      }
+    }
+    const salvage = river
+      ? [
+          [1, -25, 6, false],
+          [1, 15, -29, false],
+          [1, 31, -3, true],
+          [0, -47, 23, true],
+          [0, -14, 19, true],
+          [1, 36, 28, true],
+        ]
+      : [
+          [1, -16, 6, false],
+          [1, 1, -5, false],
+          [1, 18, -5, true],
+          [0, -31, 9, true],
+          [0, -9, 21, true],
+          [1, 30, 15, true],
+        ]
+    for (const [s, x, z, burn] of salvage) {
+      const u = this.spawn(s, 'apc', burn ? '焦骸' : '遗弃步战车', this.nav.free(P(x, z), 1.72), 0, 0, 0, 0)
+      Object.assign(u, {
+        wreck: burn,
+        disabled: !burn,
+        abandoned: true,
+        hp: burn ? 0 : 19,
+        yaw: this.rng() * 6,
+        state: burn ? '烧毁' : '待检查',
+        maxN: 1,
+      })
+    }
+    if (intel > 0) {
+      for (const u of this.units.filter((u) => u.side && live(u)).slice(0, Math.ceil(intel * 7)))
+        this.report(0, u, '战前侦察', clamp(0.5 + intel * 0.28), 2)
+    }
+    this.nav.update()
+    this.plans = initSide((s) => defaultPlan(this, s))
+    for (const s of [0, 1]) this.applyPlan(this.plans[s], s, true)
+    this.log(0, '任务下达 · 三个据点同时开放，可自由选择进攻次序', 1)
+  }
+  spawn(side, role, name, p, n, load, ammo, sight) {
+    const u = {
+      id: this.units.length + 1,
+      side,
+      role,
+      name,
+      ...p,
+      n,
+      maxN: n,
+      load,
+      ammo,
+      maxAmmo: ammo,
+      sight,
+      slot: 0,
+      lane: 0,
+      hp: 100,
+      yaw: Math.PI * 0.5 * col(side),
+      moving: false,
+      firing: false,
+      disabled: false,
+      wreck: false,
+      abandoned: false,
+      state: '集结',
+      reason: '等待战术编组',
+      tier: '正常',
+      link: 1,
+      morale: 0.9,
+      fatigue: 0,
+      suppression: 0,
+      cover: 0,
+      path: [],
+      replan: '初始部署',
+      targetId: null,
+      carry: null,
+      cargo: 0,
+      towId: null,
+      work: 0,
+      training: 1,
+      seen: [],
+      nextFire: 1 + this.rng() * 2,
+      flash: 0,
+      lastHit: -99,
+      lastContact: -99,
+      lastShift: -99,
+      nextPlan: 0,
+      lastTier: -99,
+      posture: 'idle',
+      cool: 0,
+      seenTime: 0,
+      local: null,
+    }
+    if (role === 'supply') Object.assign(u, { supplyAmmo: 0, supplyFuel: 0, deliveryId: null, transfer: 0 })
+    if (role === 'apc') u.fuel = 6
+    this.units.push(u)
+    return u
+  }
+  groupFor(u) {
+    const groups = this.plans?.[u.side]?.groups
+    if (!groups) return this.orders?.[u.side] || {}
+    const group = groups.find((g) => g.key === u.groupKey)
+    if (u.legacy) return this.sectors[u.side][u.legacy]
+    return group || groups[supportRole(u) || u.role === 'hq' ? 3 : 0]
+  }
+  // Read-only preview. Reserve each unit's footprint, keeping all deployed
+  // centres inside the marked zone even when the assembly point is obstructed.
+  preview(plan, s = 0) {
+    const result = [],
+      zone = this.zones[s]
+    const inside = (p, r = 0) =>
+      Math.abs(p.x - zone.x) <= zone.w / 2 - r && Math.abs(p.z - zone.z) <= zone.d / 2 - r
+    for (const g of plan.groups.slice().sort((a, b) => Number(!!a.start) - Number(!!b.start))) {
+      for (const id of g.ids) {
+        const u = this.units[id - 1]
+        if (!u || u.side !== s || u.wreck || u.abandoned || result.some((v) => v.id === id)) continue
+        if (this.tick || !g.start) {
+          result.push({ id, ...copy(this.tick ? u : u.origin || u) })
+          continue
+        }
+        const r = vehicle(u) ? 1.65 : 0.62,
+          c = g.start
+        const x = clamp(c.x, zone.x - zone.w / 2 + r, zone.x + zone.w / 2 - r),
+          z = clamp(c.z, zone.z - zone.d / 2 + r, zone.z + zone.d / 2 - r)
+        let placed = null
+        for (let i = 0; i < 480; i++) {
+          const angle = i * 2.39996 + id * 0.47,
+            distance = 1.94 * Math.sqrt(i)
+          const p = P(x + Math.cos(angle) * distance, z + Math.sin(angle) * distance)
+          if (!inside(p, r) || !this.nav.clear(p, p, r)) continue
+          if (result.some((v) => d(p, v) < r + (vehicle(this.units[v.id - 1]) ? 1.65 : 1.12))) continue
+          placed = p
+          break
+        }
+        result.push({ id, ...(placed || copy(u.origin || u)) })
+      }
+    }
+    return result
+  }
+  deploy(plan, s = 0) {
+    if (this.tick) return false
+    this.applyPlan(plan, s, true)
+    this.nav.nextHeat = -1
+    this.nav.update()
+    this.log(
+      s,
+      '部署生效 · 已分配 ' + this.plans[s].groups.filter((g) => g.ids.length).length + ' 个任务编组',
+      1,
+    )
+    return true
+  }
+  resetRoute(u) {
+    Object.assign(u, {
+      path: [],
+      waypoint: null,
+      wayIndex: 0,
+      rounded: false,
+      nextPlan: 0,
+      endpoint: null,
+      defense: null,
+      legacy: null,
+    })
+    this.nav.route.delete(u)
+  }
+  routePoint(u, g) {
+    if (!g.route || g.mission === 'withdraw') return null
+    while (u.wayIndex < g.route.length) {
+      const p = this.nav.free(g.route[u.wayIndex], vehicle(u) ? 1.56 : 0.4)
+      if (d(u, p) > (vehicle(u) ? 2.4 : 1.65)) return p
+      u.wayIndex++
+    }
+    return null
+  }
+  reintegrate(u) {
+    if (!this.plans) return
+    for (const p of this.plans) for (const g of p.groups) g.ids = g.ids.filter((id) => id !== u.id)
+    const g = this.plans[u.side].groups[supportRole(u) ? 3 : 0]
+    g.ids.push(u.id)
+    u.groupKey = g.key
+    this.resetRoute(u)
+    u.wayIndex = g.route.length
+    u.departure = 0
+    u.post = null
+    if (u.role === 'supply') u.deliveryId = null
+  }
+  applyPlan(plan, s, initial = false) {
+    const groups = structuredClone(plan.groups)
+    const assigned = new Set()
+    const previous = this.plans[s]
+    for (const g of groups) {
+      if (g.mission === 'withdraw') {
+        g.mission = 'take'
+        g.auto = true
+        g.goal = copy(this.nextSite(s))
+      }
+      g.ids = g.ids.filter((id) => {
+        const u = this.units[id - 1]
+        if (assigned.has(id) || !u || u.side !== s || u.abandoned || u.wreck) return false
+        assigned.add(id)
+        return true
+      })
+      g.route = (g.route || []).slice(0, 8).map(copy)
+      g.auto = g.auto !== false && g.mission === 'take'
+      g.goal = copy(g.goal || this.objective)
+      g.delay = clamp(g.delay || 0, 0, 120)
+    }
+    for (const u of this.units) {
+      if (u.side !== s || assigned.has(u.id) || u.wreck || u.abandoned || !live(u)) continue
+      const g = groups.find((g) => g.key === u.groupKey) || groups[0]
+      g.ids.push(u.id)
+    }
+    this.plans[s] = { groups }
+    if (initial) {
+      for (const p of this.preview({ groups }, s)) Object.assign(this.units[p.id - 1], copy(p))
+    }
+    for (const g of groups) {
+      const old = previous.groups.find((o) => o.key === g.key)
+      const routeChange = !old || JSON.stringify(g.route) !== JSON.stringify(old.route)
+      for (const id of g.ids) {
+        const u = this.units[id - 1]
+        const changed = initial || u.groupKey !== g.key || routeChange || u.legacy
+        if (changed) this.resetRoute(u)
+        else if (d(old.goal, g.goal) > 0.01 || old.style !== g.style || g.mission !== old.mission) {
+          Object.assign(u, { nextPlan: 0, rounded: false, waypoint: null, endpoint: null })
+        }
+        if (initial || changed || old.delay !== g.delay) {
+          u.departure = initial
+            ? g.delay
+            : old?.delay !== g.delay
+              ? this.t + g.delay
+              : Math.max(this.t, u.departure || 0)
+          u.nextPlan = 0
+        }
+        u.groupKey = g.key
+      }
+    }
+    const lead = groups.find((g) => g.ids.length) || groups[0]
+    this.command[s].retreat = null
+    Object.assign(this.orders[s], {
+      mission: lead.mission,
+      goal: copy(lead.goal),
+      style: lead.style,
+      group: 'all',
+      window: 0,
+    })
+  }
+  redirect(p, s) {
+    const order = this.orders[s],
+      cmd = this.command[s]
+    if (cmd.retreat != null && (p.goal || p.mission) && p.mission !== 'withdraw') {
+      for (const g of this.plans[s].groups)
+        if (g.mission === 'withdraw')
+          Object.assign(g, { mission: 'take', auto: true, goal: copy(this.nextSite(s)) })
+      order.mission = 'take'
+    }
+    const tasked = p.mission || p.goal || p.window != null
+    if (!s && p.reserve != null) cmd.reserveOverride = true
+    Object.assign(order, p)
+    if (order.mission === 'withdraw') order.group = 'all'
+    if (tasked) {
+      for (const [k, sector] of Object.entries(this.sectors[s])) {
+        if (order.group !== k) continue
+        Object.assign(sector, {
+          goal: copy(order.goal),
+          mission: order.mission,
+          style: order.style,
+          until: order.window ? this.t + order.window : 0,
+        })
+      }
+      cmd.retreat = order.mission === 'withdraw' ? this.t : null
+    }
+    for (const g of this.plans[s].groups) {
+      if (order.group !== 'all' && g.key !== order.group) continue
+      if (p.style) g.style = p.style
+      if (!tasked) continue
+      if (p.goal || p.mission) {
+        if (p.goal) g.goal = copy(p.goal)
+        if (p.mission) g.mission = p.mission
+        if (!p.mission && g.mission === 'withdraw') g.mission = 'take'
+        if (p.goal) g.auto = p.auto ?? false
+        if (g.mission !== 'take') g.auto = false
+        if (p.goal || g.mission === 'withdraw') {
+          g.route = []
+          g.delay = 0
+          for (const id of g.ids) {
+            const u = this.units[id - 1]
+            this.resetRoute(u)
+            u.departure = 0
+          }
+        }
+      }
+      g.window = p.window ?? g.window ?? 0
+      g.until = g.window ? this.t + g.window : 0
+    }
+    for (const u of this.units) {
+      if (u.side !== s) continue
+      if (tasked && order.group === (vanguard(u) ? 'vanguard' : 'support')) {
+        this.resetRoute(u)
+        u.legacy = order.group
+      }
+      u.nextPlan = 0
+      u.endpoint = null
+    }
+  }
+  rng() {
+    let x = (this.rand = (Math.imul(this.rand, 1664525) + 1013904223) >>> 0)
+    return x / 4294967296
+  }
+  log(side, text, level = 0) {
+    this.logs.push({ t: this.t, side, text, level })
+  }
+  fx(type, from, to = from, side = 0) {
+    this.effects.push({ type, x: from.x, z: from.z, tx: to.x, tz: to.z, side, t: this.t, fromId: from.id })
+  }
+  bandwidth(s) {
+    if (this.band[s] < 1) return false
+    this.band[s]--
+    return true
+  }
+  order(patch, s = 0) {
+    const cmd = this.command[s],
+      time = B.order.nominal + B.order.delay * (1 - cmd.link) + 1.5 * (1 - cmd.morale)
+    const last = this.queue.filter((q) => q.side === s).at(-1),
+      eta = Math.max(this.t + time, (last?.eta || -1) + 0.8)
+    const text = dispatchLabel(patch)
+    this.queue.push({ eta, side: s, text, patch: structuredClone(patch), sent: this.t })
+    this.log(s, '命令在途 · ' + text + ' / ' + (eta - this.t).toFixed(1) + ' 秒')
+  }
+  resolve(id, approved) {
+    const req = this.requests.find((r) => r.id === id)
+    if (!req || req.decision != null) return
+    req.decision = !!approved
+    req.ready = this.t + 0.6 + (1 - this.command[req.side].link) * 2
+    this.log(req.side, (approved ? '批准' : '否决') + ' · ' + req.text)
+  }
+  deliver() {
+    const waiting = [false, false]
+    for (const q of this.queue) {
+      if (waiting[q.side]) continue
+      if (q.eta > this.t) {
+        waiting[q.side] = true
+        continue
+      }
+      const s = q.side
+      if (!this.bandwidth(s) && this.t - q.sent < B.order.maxWait) {
+        waiting[s] = true
+        q.eta += 1
+        this.log(s, '带宽排队 · ' + q.text)
+        continue
+      }
+      const p = q.patch
+      if (p.plan) this.applyPlan(p.plan, s)
+      else this.redirect(p, s)
+      this.log(s, '已确认 · ' + q.text + ' / 延迟 ' + (this.t - q.sent).toFixed(1) + ' 秒', 1)
+      q.done = true
+    }
+    this.queue = this.queue.filter((q) => !q.done)
+    for (const s of [0, 1]) {
+      for (const group of this.plans[s].groups) {
+        if (group.until && this.t >= group.until) {
+          Object.assign(group, {
+            until: 0,
+            window: 0,
+            auto: true,
+            mission: 'take',
+            route: [],
+            goal: copy(this.nextSite(s)),
+          })
+          this.log(s, group.name + '任务窗口结束 · 回归自主行动')
+          for (const id of group.ids) this.resetRoute(this.units[id - 1])
+          if (!this.plans[s].groups.some((g) => g.until))
+            Object.assign(this.orders[s], { window: 0, mission: 'take', goal: copy(group.goal) })
+        }
+      }
+      for (const sector of Object.values(this.sectors[s])) {
+        if (sector.until && this.t >= sector.until) {
+          sector.until = 0
+          sector.mission = 'take'
+          sector.goal = copy(this.objective)
+          if (!Object.values(this.sectors[s]).some((k) => k.until))
+            Object.assign(this.orders[s], { window: 0, mission: 'take', goal: sector.goal })
+          this.log(s, '任务窗口结束 · 回归主目标')
+        }
+      }
+    }
+  }
+  report(s, u, source, confidence, error = 0) {
+    let e = this.intel[s].find((a) => a.id === u.id)
+    if (!e) {
+      e = { id: u.id }
+      this.intel[s].push(e)
+    }
+    if (e.time === this.t && e.confidence > confidence) return
+    Object.assign(e, {
+      ...P(
+        u.x + (error ? this.rng() * error - error / 2 : 0),
+        u.z + (error ? this.rng() * error - error / 2 : 0),
+      ),
+      time: this.t,
+      source,
+      confidence,
+      initial: confidence,
+      role: u.role,
+      disabled: u.disabled || u.wreck,
+    })
+  }
+  sense(s) {
+    const cmd = this.command[s],
+      friends = this.units.filter((u) => u.side === s && live(u)),
+      hq = friends.find((u) => u.role === 'hq'),
+      o = this.orders[s]
+    const contacts = this.units.filter((u) => u.side !== s && (live(u) || u.disabled || u.wreck))
+    this.intel[s] = this.intel[s].filter((e) => {
+      e.confidence = clamp(e.initial - (this.t - e.time) * B.watch.decay)
+      return e.confidence > 0.04 && this.t - e.time < B.watch.expiry
+    })
+    let strength = 0,
+      signal = 0,
+      resolve = 0
+    const noisy = this.t > 30 && this.t % 78 < 57 && this.t % 78 >= 30
+    if (noisy !== cmd.ew) {
+      cmd.ew = noisy
+      this.log(s, noisy ? '出现电磁干扰 · 前移中继可改善链路' : '干扰衰减 · 恢复数据同步', noisy ? 1 : 0)
+    }
+    const doctr = this.doctrine[s]
+    for (const u of friends) {
+      const dist = hq ? d(hq, u) : 100
+      u.link = hq
+        ? clamp(
+            1.12 -
+              (dist / B.link.radius) * 0.86 -
+              (noisy && this.objectives.some((site) => d(u, site) < B.link.jamRadius)
+                ? B.link.jamStrength
+                : 0) -
+              0.2 * (1 - hq.hp / 100) -
+              (hq.moving ? 0.09 : 0) -
+              hq.suppression * 0.2,
+            0.08,
+            1,
+          )
+        : B.link.noNode
+      strength += fighter(u) ? u.n : 0
+      signal += u.link
+      resolve += u.morale
+      u.seen = []
+      const range =
+        u.sight *
+        (1 - (this.stage === 2 ? 0.12 : 0)) *
+        (1 - 0.33 * u.suppression) *
+        (u.role === 'scout' && o.mission === 'recon' ? 1.15 : 1)
+      // A quick look around a corner is possible only from reachable cover.
+      // Spotting and firing use separate rays. A team must still clear its
+      // weapon from the obstacle before opening fire.
+      u.peekOrigin = null
+      u.peeking = !!(
+        !vehicle(u) &&
+        u.role !== 'hq' &&
+        !u.carry &&
+        !u.moving &&
+        !u.firing &&
+        u.suppression < 0.48 &&
+        u.cover > 0.27 &&
+        (this.tick + u.id * 11) % 47 < 17
+      )
+      if (u.peeking) {
+        const side = Math.floor((this.tick + u.id * 11) / 47) % 2 ? 1 : -1
+        const point = P(u.x + 0.75 * side * Math.cos(u.yaw), u.z - 0.75 * side * Math.sin(u.yaw))
+        if (this.nav.clear(u, point, 0.16)) u.peekOrigin = point
+      }
+      for (const target of contacts) {
+        const r = d(u, target)
+        if (
+          r > range * (vehicle(target) ? 1.2 : 1 - 0.15 * target.cover) ||
+          (!this.nav.los(u, target) && (!u.peekOrigin || !this.nav.los(u.peekOrigin, target)))
+        )
+          continue
+        if (live(target)) u.seen.push(target.id)
+        if (u.link < B.link.sync && this.tick % 20 !== 0) continue
+        const conf = clamp(0.86 + 0.2 * u.link - (0.24 * r) / range + (u.role === 'scout' ? 0.17 : 0))
+        this.report(s, target, u.name, conf)
+      }
+      if (u.seen.length) {
+        u.lastContact = this.t
+        if (u.link >= B.link.sync) {
+          if (!cmd.contact || this.t - cmd.contact > 17)
+            this.log(s, u.name + '报点 · 目视 ' + u.seen.length + ' 支敌军，协同网更新', 1)
+          cmd.contact = this.t
+        }
+      }
+      const tier =
+        u.morale < B.morale.panic / 100 || u.suppression > 0.82
+          ? '自保'
+          : u.link < B.link.fallback ||
+              u.morale < B.morale.cautious / 100 ||
+              u.fatigue > 0.78 ||
+              u.suppression > 0.52
+            ? '保守'
+            : '正常'
+      u.degrade =
+        u.link < B.link.fallback
+          ? '中继弱'
+          : u.suppression > 0.52
+            ? '火力压制'
+            : u.fatigue > 0.78
+              ? '疲劳'
+              : u.morale < 0.53
+                ? '士气低'
+                : '链路稳定'
+      if (tier !== u.tier && this.t - u.lastTier > 4) {
+        u.tier = tier
+        u.lastTier = this.t
+        if (tier !== '正常') this.log(s, u.name + '转入' + tier + ' · ' + u.degrade, tier === '自保' ? 1 : 0)
+      }
+    }
+    Object.assign(cmd, {
+      link: signal / Math.max(1, friends.length),
+      morale: resolve / Math.max(1, friends.length),
+      strength,
+    })
+    // Only a surviving, linked operator can fuse a drone pass. Cloud and electronic jamming shorten range.
+    const op = friends.find((u) => u.role === 'fpv' && u.link > 0.49 && u.suppression < 0.5)
+    if (op && o.fpv && this.resources[s].drones > 0 && this.t >= cmd.droneReady && !noisy) {
+      const near = contacts.filter(
+        (u) => d(o.goal, u) < (o.mission === 'recon' ? 27 : 18) && d(op, u) < 88 && !u.wreck,
+      )
+      for (const u of near) this.report(s, u, '游隼航拍', 0.82, 0.7)
+      cmd.droneReady = this.t + (doctr === 'maneuver' ? 10 : 14)
+      if (near.length && !cmd.aerial) {
+        cmd.aerial = true
+        this.log(s, '航拍回传 · 目标区 ' + near.length + ' 处热源，等待前哨复核', 1)
+      }
+    }
+  }
+  smoke(u, p) {
+    const s = u.side,
+      r = this.resources[s],
+      c = this.command[s]
+    if (!r.smoke || this.t < c.smokeReady || this.smokes.some((q) => d(p, q) < 5) || !this.bandwidth(s))
+      return false
+    r.smoke--
+    c.smokeReady = this.t + 8
+    const smoke = { ...copy(p), r: 4.2, end: this.t + 12 }
+    this.smokes.push(smoke)
+    this.fx('smoke', smoke, smoke, s)
+    return true
+  }
+  hit(u, damage, attacker = null) {
+    if (!live(u)) return
+    const s = u.side
+    u.hp -= damage
+    u.lastHit = this.t
+    u.morale = clamp(u.morale - B.morale.hit * 0.01)
+    this.fx('hit', u, u, s)
+    if (vehicle(u) || u.role === 'hq') {
+      if (u.hp > 14) return
+      u.wreck = u.hp < -48 || u.role === 'hq'
+      u.disabled = !u.wreck
+      u.abandoned = !u.wreck && this.rng() < 0.36
+      u.state = u.wreck ? '损毁' : u.abandoned ? '乘员弃车' : '失去动力'
+      u.reason = '受到重创'
+      u.n = 0
+      u.hp = Math.max(0, u.hp)
+      u.firing = false
+      u.moving = false
+      u.path = []
+      this.log(s, u.name + ' · ' + u.state + (u.role === 'hq' ? '，转入失联预案' : '，等待现场评估'), 2)
+      this.fx('explosion', u, u, s)
+    } else if (u.hp <= 0) {
+      u.n--
+      u.hp = u.n ? 100 : 0
+      const dead = this.rng() < 0.27
+      const p = this.nav.free(P(u.x + this.rng() * 2 - 1, u.z + this.rng() * 2 - 1), 0.21)
+      this.casualties.push({
+        id: ++this.sequence,
+        side: s,
+        ...p,
+        origin: copy(p),
+        dead,
+        carrierId: null,
+        evacuated: false,
+        role: u.role,
+        at: this.t,
+        source: u.id,
+      })
+      this.stats[s][dead ? 'killed' : 'wounded']++
+      if (attacker && attacker.side !== s) {
+        this.stats[attacker.side].kills++
+        if (attacker.role === 'sniper' || !u.n)
+          this.log(
+            attacker.side,
+            attacker.name +
+              ' · ' +
+              (u.n ? '击中' : '压制并瓦解') +
+              '敌' +
+              u.name +
+              (attacker.observer && attacker.observer !== attacker.name
+                ? ' / ' + attacker.observer + '指引'
+                : ''),
+          )
+      }
+      this.log(s, u.name + ' · ' + (dead ? '阵亡' : '负伤') + ' 1 人' + (!u.n ? '，编组失能' : ''), u.n ? 1 : 2)
+      if (!u.n) {
+        u.state = '失去战力'
+        u.reason = '无可行动人员'
+        u.path = []
+        u.firing = u.moving = false
+      }
+      for (const a of this.units)
+        if (a.side === s && live(a) && d(a, u) < 15) a.morale = clamp(a.morale - B.morale.nearLoss * 0.01)
+    }
+  }
+  blast(p, origin, type) {
+    const s = origin.side,
+      fpv = type === 'fpv',
+      rocket = type === 'at',
+      radius = fpv ? 3.2 : rocket ? 2.4 : 6
+    this.fx('explosion', p, p, s)
+    if (!rocket) this.craters.push({ ...copy(p), r: fpv ? 1.05 : 1.7 })
+    let count = 0
+    for (const u of this.units) {
+      const r = d(p, u)
+      if (!live(u) || r > radius) continue
+      const cover = this.nav.cover(u, p),
+        surface = (1 - cover * 0.53) * (this.nav.los(u, p, true) ? 1 : 0.3)
+      const damage = (fpv ? 88 : rocket ? 58 : 84) * (1 - (0.82 * r) / radius) * surface
+      u.suppression = clamp(u.suppression + 0.6 * surface)
+      this.hit(u, damage, origin)
+      if (
+        u.side !== s &&
+        origin.link > B.link.sync &&
+        this.intel[s].some((e) => e.id === u.id && this.t - e.time < 2)
+      )
+        count++
+    }
+    let gap = false
+    for (const a of this.map.obstacles) {
+      if (a.hp <= 0) continue
+      const r = Math.hypot(
+        Math.max(0, Math.abs(p.x - a.x) - a.w / 2),
+        Math.max(0, Math.abs(p.z - a.z) - a.d / 2),
+      )
+      if (r > radius) continue
+      a.hp = Math.max(0, a.hp - (rocket ? 76 : 130) * (1 - r / radius))
+      if (a.hp === 0) gap = true
+    }
+    if (!rocket)
+      this.log(
+        s,
+        (fpv ? 'FPV' : '间瞄') +
+          '效果评估 · ' +
+          (count ? '影响 ' + count + ' 个已知目标' : '未确认命中') +
+          (gap ? '，掩体破坏，更新通路' : ''),
+      )
+  }
+  safe(s, p, type) {
+    return !this.units.some(
+      (u) => u.side === s && live(u) && d(u, p) < (type === 'fpv' ? B.support.fpvSafe : B.support.safe),
+    )
+  }
+  coordinate(s) {
+    const c = this.command[s],
+      o = this.orders[s],
+      r = this.resources[s],
+      doct = this.doctrine[s]
+    if (c.fireReady > this.t || c.retry > this.t || this.requests.some((q) => q.side === s)) return
+    c.retry = this.t + 2.2
+    const sight = this.intel[s].filter(
+      (e) =>
+        !e.disabled && this.t - e.time <= B.support.maxAge && e.confidence > (doct === 'fire' ? 0.53 : 0.64),
+    )
+    if (
+      !sight.length ||
+      (o.roe === 'return' && this.units.every((u) => u.side !== s || this.t - u.lastHit > 9))
+    )
+      return
+    if (o.fire === 'off') {
+      if (!c.noFire) {
+        this.log(s, 'SOP 禁止间瞄 · 各组转为直射掩护')
+        c.noFire = true
+      }
+      return
+    }
+    const teams = this.units.filter(
+      (u) => u.side === s && live(u) && u.suppression < 0.59 && u.link >= B.link.fire && !u.carry,
+    )
+    const mortar = r.shells > 0 && teams.find((u) => u.role === 'mortar')
+    const pilot = o.fpv && r.drones > 0 && teams.find((u) => u.role === 'fpv' && u.seen.length === 0)
+    if (!mortar && !pilot) return
+    let choice,
+      best = 0
+    for (const e of sight) {
+      const high = ['hq', 'apc', 'mg', 'mortar', 'at'].includes(e.role)
+      const cluster = sight.filter((a) => a !== e && d(a, e) < 7).length
+      const type = high && pilot && cluster < 2 ? 'fpv' : 'mortar'
+      const unit = type === 'fpv' ? pilot : mortar
+      if (!unit || !this.safe(s, e, type) || (type === 'mortar' && d(unit, e) < 13)) continue
+      const weight = (high ? 4 : 1) + cluster * 2.2 + e.confidence * 3 - d(e, o.goal) * 0.06
+      if (weight > best) {
+        best = weight
+        choice = { e, unit, type }
+      }
+    }
+    if (!choice) {
+      if (this.t > (c.waited || 0)) {
+        this.log(s, '火力暂缓 · 安全距离或射程不足')
+        c.waited = this.t + 14
+      }
+      return
+    }
+    const { e, unit, type } = choice
+    if (c.link < 0.36 || !this.bandwidth(s)) {
+      this.log(s, '协同延迟 · 链路或带宽不足')
+      return
+    }
+    const text =
+      (o.mission === 'withdraw' ? '掩护撤出 · ' : '') +
+      e.source +
+      '指引 ' +
+      (type === 'fpv' ? 'FPV' : '迫击炮') +
+      ' (' +
+      Math.round(e.x) +
+      ',' +
+      Math.round(e.z) +
+      ')'
+    const manual = o.fire === 'manual'
+    const q = {
+      id: ++this.sequence,
+      side: s,
+      ...copy(e),
+      type,
+      text,
+      unitId: unit.id,
+      target: e.id,
+      expires: this.t + 14,
+      ready: this.t + 0.9 + 2 * (1 - unit.link),
+      decision: manual ? null : true,
+    }
+    this.requests.push(q)
+    this.log(s, (manual ? '等待批准 · ' : 'SOP 授权 · ') + text, manual ? 2 : 1)
+  }
+  salvos() {
+    for (const q of this.requests) {
+      const s = q.side,
+        o = this.orders[s],
+        r = this.resources[s],
+        c = this.command[s],
+        u = this.units[q.unitId - 1]
+      const enemy = this.intel[s].find((e) => e.id === q.target && !e.disabled)
+      if (q.decision == null && o.fire === 'auto') q.decision = true
+      if (q.decision !== false && q.expires > this.t && (q.decision == null || this.t < q.ready)) continue
+      const point = enemy || q,
+        key = q.type === 'fpv' ? 'drones' : 'shells'
+      const block =
+        q.decision === false
+          ? '指挥否决'
+          : q.expires <= this.t
+            ? '审批超时'
+            : o.fire === 'off' || (q.type === 'fpv' && !o.fpv)
+              ? '授权撤销'
+              : !live(u) || u.link < B.link.sync
+                ? '发射组失联'
+                : r[key] < 1
+                  ? '库存不足'
+                  : !enemy || this.t - enemy.time > B.support.maxAge || enemy.confidence < 0.49
+                    ? '标记失效'
+                    : !this.safe(s, point, q.type)
+                      ? '友军过近'
+                      : null
+      q.done = true
+      if (block) {
+        this.log(s, q.text + '取消 · ' + block)
+        c.retry = this.t + 7
+        continue
+      }
+      r[key]--
+      const spread = (q.type === 'fpv' ? 0.65 : 2.7) * (1.6 - enemy.confidence)
+      const p = P(point.x + (this.rng() - 0.5) * spread * 2, point.z + (this.rng() - 0.5) * spread * 2)
+      this.fx(q.type, u, p, s)
+      this.impacts.push({
+        p,
+        aim: copy(point),
+        origin: u,
+        type: q.type,
+        t: this.t + (q.type === 'fpv' ? B.support.fpvTime : B.support.shellTime),
+      })
+      u.flash = this.t + 1
+      u.lastShift = this.t
+      u.observer = enemy.source
+      u.cool = this.t + 1.8
+      this.log(s, u.name + '发射 · ' + enemy.source + (d(q, p) > 2 ? '修正落点' : '持续观察'), 1)
+      c.fireReady =
+        this.t +
+        B.support.cooldown * (this.doctrine[s] === 'fire' ? 0.68 : 1) * (o.priority === 'combat' ? 0.82 : 1)
+    }
+    this.requests = this.requests.filter((q) => !q.done)
+    for (const a of this.impacts) if (a.t <= this.t) this.blast(a.p, a.origin, a.type)
+    this.impacts = this.impacts.filter((a) => a.t > this.t)
+  }
+  weapon(u, t) {
+    if (u.role === 'at' && vehicle(t)) return 'at'
+    if (u.role === 'apc') return 'armor'
+    if (['scout', 'sniper', 'mg'].includes(u.role)) return u.role
+    return fighter(u) || u.role === 'at' ? 'rifle' : 'pistol'
+  }
+  acquire(u) {
+    const s = u.side,
+      o = this.orders[s]
+    let enemy,
+      score = -1
+    if (!u.ammo || u.carry || u.towId || u.suppression > 0.82 || (u.tier === '自保' && this.t - u.lastHit > 6))
+      return null
+    const marks = this.intel[s].filter((e) => !e.disabled && e.confidence > 0.68 && this.t - e.time < 1.2)
+    const ids = new Set(u.seen)
+    if (u.link > B.link.fire && ['sniper', 'at', 'mg', 'apc'].includes(u.role))
+      for (const e of marks) ids.add(e.id)
+    for (const id of ids) {
+      const t = this.units[id - 1],
+        dist = d(u, t)
+      if (!live(t) || t.side === s) continue
+      const weapon = this.weapon(u, t),
+        spec = weapons[weapon]
+      if (dist > spec[0] || !this.nav.los(u, t)) continue
+      if (vehicle(t) && !['armor', 'at', 'mg'].includes(weapon) && dist > 10) continue
+      if (o.roe === 'return' && this.t - u.lastHit > 9 && dist > 9) continue
+      if (o.roe === 'careful' && dist > spec[0] * 0.77 && u.cover < 0.38 && this.t - u.lastHit > 5) continue
+      if (weapon === 'at' && !this.safe(s, t, 'fpv')) continue
+      if (weapon === 'at' && u.cover < 0.12 && dist > 24 && u.suppression > 0.36) continue
+      const worth =
+        (weapons[this.weapon(t, u)][5] + (t.role === 'hq' ? 8 : 0)) * (weapon === 'sniper' ? 2 : 1) +
+        (weapon === 'at' ? 18 : 0) +
+        (fighter(t) ? 3 : 0) +
+        (u.targetId === id ? 1.5 : 0) +
+        (t.firing ? 3 : 0) -
+        0.12 * dist
+      if (worth > score) {
+        enemy = t
+        score = worth
+      }
+    }
+    if (enemy) u.observer = marks.find((e) => e.id === enemy.id)?.source
+    return enemy
+  }
+  shot(u, t) {
+    const s = u.side,
+      o = this.orders[s],
+      rs = this.resources[s],
+      w = this.weapon(u, t)
+    const [range, wait, hit, damage, supp] = weapons[w]
+    // Hold fire if another team is masking the line between muzzle and aim point.
+    const r = d(u, t),
+      x = t.x - u.x,
+      z = t.z - u.z
+    if (
+      this.units.some((a) => {
+        if (u === a || a.side !== s || !live(a)) return false
+        const f = ((a.x - u.x) * x + (a.z - u.z) * z) / (r * r || 1)
+        return (
+          f > 0.07 && f < 0.95 && Math.hypot(a.x - u.x - x * f, a.z - u.z - z * f) < (vehicle(a) ? 1.28 : 0.45)
+        )
+      })
+    ) {
+      u.reason = '友军穿越射界 · 暂缓'
+      u.nextFire = this.t + 0.45
+      return false
+    }
+    const chance = clamp(
+      hit *
+        u.training *
+        (0.76 + u.morale * 0.37) *
+        (1.28 - (r / range) * 0.57) *
+        (1 - 0.61 * this.nav.cover(t, u)) *
+        (1 - 0.45 * u.suppression) *
+        (1 - 0.25 * u.fatigue) *
+        (o.roe === 'careful' ? 1.15 : 1) *
+        (t.moving ? 0.88 : 1) *
+        ((u.n / u.maxN) * 0.26 + 0.74),
+      0.038,
+      0.88,
+    )
+    const landed = this.rng() < chance
+    const at = w === 'at',
+      heavy = at || w === 'armor' || w === 'mg'
+    const p = landed ? copy(t) : P(t.x + (this.rng() - 0.5) * 6, t.z + (this.rng() - 0.5) * 6)
+    u.yaw = Math.atan2(x, z)
+    u.flash = this.t + (w === 'mg' ? 0.8 : 0.44)
+    u.firing = true
+    this.fx(heavy ? 'heavy' : 'shot', u, p, s)
+    u.ammo--
+    this.stats[s].shots++
+    u.nextFire =
+      this.t +
+      wait *
+        (0.86 + this.rng() * 0.4) *
+        (1 + u.fatigue * 0.44 + u.suppression * 0.55) *
+        (o.roe === 'careful' ? 1.25 : 1) *
+        (this.doctrine[s] === 'fire' ? 0.85 : 1) *
+        (u.ammo < 4 ? 1.4 : 1)
+    u.lastShot = this.t
+    u.volley = (u.volley || 0) + 1
+    if (w === 'sniper' || at || u.volley % 4 === 0) {
+      u.lastShift = this.t
+      u.nextPlan = 0
+    }
+    t.suppression = clamp(t.suppression + 0.01 * supp * (1 - t.cover * 0.54))
+    t.lastHit = this.t
+    if (at) this.blast(p, u, 'at')
+    else if (landed)
+      this.hit(t, damage * (vehicle(t) ? (w === 'armor' ? 0.64 : 0.09) : 1) * (0.83 + this.rng() * 0.35), u)
+    return true
+  }
+  nextSite(s = 0) {
+    const sites = this.objectives.filter((o) => !o.taken)
+    if (!sites.length) return this.objectives[0]
+    if (!s)
+      for (const code of this.prioritySequence) {
+        const site = sites.find((o) => o.code === code)
+        if (site) return site
+      }
+    return sites[0]
+  }
+  direct(s) {
+    const cmd = this.command[s],
+      o = this.orders[s]
+    if (o.mission === 'withdraw') {
+      // A withdrawal is a short regroup. Surviving defenders return to contested areas.
+      if (s && cmd.retreat != null && this.t - cmd.retreat > 14 && !this.queue.some((q) => q.side === s))
+        this.order(
+          {
+            group: 'all',
+            mission: 'take',
+            goal: copy(this.objectives.find((p) => p.taken) || this.nextSite(s)),
+            style: 'smoke',
+          },
+          s,
+        )
+      return
+    }
+    const groups = this.plans[s].groups
+    if (!s) {
+      const next = this.nextSite(s)
+      for (const g of groups) {
+        if (!g.auto || !this.objectives.some((p) => p.taken && d(p, g.goal) < 5)) continue
+        g.goal = copy(next)
+        if ((o.group === 'all' && g === groups[0]) || o.group === g.key) o.goal = copy(next)
+        for (const id of g.ids) {
+          const u = this.units[id - 1]
+          Object.assign(u, { nextPlan: 0, rounded: false, waypoint: null, endpoint: null })
+        }
+      }
+      return
+    }
+    if (cmd.assess > this.t) return
+    cmd.assess = this.t + 7
+    const units = this.units.filter((u) => u.side === s && live(u))
+    const intel = this.intel[s].filter((e) => !e.disabled && e.confidence > 0.35 && this.t - e.time < 11)
+    // The command node only sees its own reports and public flag changes.
+    // Reassign mobiles on contact, then release distant guards as the line breaks.
+    const score = this.objectives.map((p) => {
+      const sightings = intel.reduce((v, e) => v + Math.max(0, 1 - d(p, e) / 35) * e.confidence, 0)
+      return sightings * 3 + (p.taken ? 3 : 0) + (p === this.objective ? 0.22 : 0)
+    })
+    const index = score.indexOf(Math.max(...score)),
+      site = this.objectives[index]
+    cmd.pressure = !!(intel.length || this.objectives.some((p) => p.taken) || this.t > 75)
+    const crisis = this.t > 92 || this.objectives.filter((p) => p.taken).length >= 2
+    if (!this.queue.some((q) => q.side === s)) o.goal = copy(site)
+    for (const u of units) {
+      if (!cmd.pressure && u.post == null) continue
+      let target = site
+      if (u.post != null && !crisis && score[u.post] < 2.5 && (!cmd.pressure || u.slot < 15))
+        target = this.objectives[u.post]
+      else if (u.post != null && score[u.post] > 3 && u.slot < 15 && !crisis) target = this.objectives[u.post]
+      if (!u.defense || d(u.defense, target) > 4) {
+        u.defense = copy(target)
+        u.endpoint = null
+        u.nextPlan = 0
+        u.waypoint = null
+        u.rounded = false
+      }
+      const spent =
+        (u.role === 'mortar' && !this.resources[s].shells) || (u.role === 'fpv' && !this.resources[s].drones)
+      u.pressForward = crisis && (['mg', 'at', 'scout'].includes(u.role) || spent) && this.t - u.lastContact > 8
+    }
+  }
+  strategy(s) {
+    this.direct(s)
+    const c = this.command[s],
+      o = this.orders[s],
+      predicate = (p) => this.units.find((u) => u.side === s && live(u) && p(u))
+    if (this.queue.some((q) => q.side === s)) return
+    const reserve = predicate((u) => u.role === 'reserve'),
+      hq = predicate((u) => u.role === 'hq'),
+      contact = this.intel[s].filter((e) => !e.disabled && e.confidence > 0.5 && this.t - e.time < 8)
+    const enemyNear = contact.some((e) => this.objectives.some((site) => d(e, site) < 15))
+    const losses = this.stats[s].killed + this.stats[s].wounded
+    const bad =
+      c.strength <= 4 ||
+      c.morale < 0.41 ||
+      (!hq && c.strength <= 5) ||
+      (losses >= 8 && c.strength <= 6 && enemyNear)
+    const need = (this.t > (s ? 49 : 38) && enemyNear) || c.strength < 7 || this.t > 76
+    const action = selectStrategic({
+      withdraw: o.mission === 'withdraw',
+      enemy: s === 1,
+      critical:
+        bad &&
+        this.t > 57 &&
+        (!reserve || o.reserve) &&
+        !c.regrouped &&
+        !this.objectives.some((site) => site.taken),
+      needReserves: need,
+      reservesReady: reserve && !o.reserve,
+      nodeDanger: hq && !c.nodeShift && (c.link < 0.57 || this.t - hq.lastHit < 6),
+      canPush: !c.counter && c.contact && this.t > 66 && c.morale > 0.48 && c.link > 0.38 && enemyNear,
+    })
+    if (action === 'stopLoss') {
+      c.regrouped = true
+      this.order({ mission: 'withdraw', group: 'all', style: 'smoke', goal: copy(this.bases[s]) }, s)
+      this.log(s, '兵力低于止损线 · 预备队掩护撤出', 2)
+      if (this.intel[1 - s].some((e) => !e.disabled && this.t - e.time < 5))
+        this.log(1 - s, '截获短促电讯 · 敌军可能正在撤出', 1)
+    } else if (action === 'reinforce') {
+      this.order({ reserve: true, style: 'flank', group: 'all' }, s)
+      this.log(s, '发现突破迹象 · 投入预备队', 1)
+    } else if (action === 'relocate') {
+      this.order({ relocate: !o.relocate }, s)
+      c.nodeShift = true
+    } else if (action === 'counter') {
+      this.order({ style: 'assault', priority: 'combat' }, s)
+      c.counter = true
+      this.log(s, '侦察确认接触 · 实施有限反击', 1)
+    } else if (!s && need && !o.reserve && reserve && !c.reserveTip && o.mission !== 'withdraw') {
+      if (!c.reserveOverride) {
+        this.order({ reserve: true }, s)
+        this.log(s, '接敌加剧 · 预备队前出支援', 1)
+      }
+      c.reserveTip = true
+    }
+    if (
+      !s &&
+      !c.counterObserved &&
+      contact.some((e) => e.role === 'reserve' && this.objectives.some((site) => d(e, site) < 26))
+    ) {
+      c.counterObserved = true
+      this.log(s, '预备队接敌 · 注意敌军反击', 2)
+    }
+  }
+  plan(u) {
+    const s = u.side,
+      F = col(s),
+      o = this.orders[s],
+      c = this.command[s],
+      doctr = this.doctrine[s],
+      r = this.resources[s]
+    const g = this.groupFor(u)
+    const reroute = s && g.mission === 'take' && u.defense
+    const waypoint = this.routePoint(u, g)
+    const hold = g.mission !== 'withdraw' && u.departure > this.t
+    const goal = waypoint || reroute || g.goal,
+      base = this.bases[s],
+      dist = d(u, goal)
+    const local = u.seen.map((id) => this.units[id - 1]).filter((t) => live(t) && t.side !== s)
+    const shared =
+      u.link > B.link.sync
+        ? this.intel[s].filter((e) => !e.disabled && e.confidence > 0.42 && this.t - e.time < 8)
+        : []
+    const threat = [...local, ...shared].sort((a, b) => d(a, u) - d(b, u))[0]
+    const contact = local.length > 0,
+      exposed = this.t - u.lastHit < 4,
+      weak = u.tier !== '正常'
+    u.cover = this.nav.cover(u, threat || { x: u.x + 35 * F, z: u.z })
+    u.style =
+      g.style !== 'auto'
+        ? g.style
+        : { maneuver: 'flank', preserve: 'smoke', fire: 'assault', fortify: 'steady' }[doctr] || 'steady'
+    const lane = Math.sign(u.lane) || F,
+      technical = ['recover', 'repair', 'capture'].includes(g.mission)
+    // Recovery is hysteretic. A formation at the fatigue limit needs a halt,
+    // never an endless sequence of exhausting retreats toward a map edge.
+    u.resting = u.fatigue > 0.9 || (u.resting && u.fatigue > 0.51)
+    const rout = u.morale < (doctr === 'preserve' ? 0.46 : 0.27) || u.suppression > 0.85 || u.resting
+    const secured = dist < 7 && (fighter(u) || u.pressForward)
+    const flanking = u.style === 'flank' && (u.slot === 1 || u.role === 'reserve')
+    const byFire =
+      u.style !== 'assault' &&
+      (u.role === 'rifle' || u.role === 'reserve') &&
+      contact &&
+      dist > 9 &&
+      Math.floor(this.t / 3.2 + u.slot) % 2 === 0 &&
+      u.cover > 0.24
+    const task = selectTactic({
+      withdraw: g.mission === 'withdraw',
+      node: u.role === 'hq' && !waypoint,
+      delay: hold,
+      reserve: u.role === 'reserve' && !o.reserve && !waypoint && g.auto,
+      route: !!waypoint,
+      supply: !u.ammo && u.maxAmmo && (r.ammo > 0 || hasSupply(this, u)),
+      breakContact: rout || (u.role === 'apc' && u.hp < 29 && r.parts > 0),
+      pinned:
+        !vehicle(u) &&
+        (u.suppression > 0.57 ||
+          this.t - u.lastShift < 2.2 ||
+          (exposed && u.cover < 0.16 && contact && u.style !== 'assault' && this.t - u.lastShift > 8)),
+      covering: byFire,
+      recon: u.role === 'scout' && !u.pressForward,
+      standoff: (!fighter(u) && !u.pressForward) || g.mission === 'recon',
+      secure: secured,
+      flank: flanking && dist > 14 && !u.rounded,
+    })
+    let mark = goal,
+      avoid = 0,
+      state = '',
+      why = '',
+      pace = 1
+    const rear = (depth, offset = 0) => P(goal.x - F * depth, goal.z + offset)
+    switch (task) {
+      case 'delay':
+        mark = u
+        state = '等待出发'
+        why = '按计划延迟 ' + Math.ceil(u.departure - this.t) + ' 秒'
+        break
+      case 'route':
+        mark = waypoint
+        state = '按线机动'
+        why = g.name + ' · 途经点 ' + (u.wayIndex + 1) + ' / ' + g.route.length
+        pace = u.style === 'assault' ? 1.15 : 1
+        break
+      case 'retreat':
+        mark = P(base.x - F * (u.slot % 3), u.lane)
+        state = '有序撤退'
+        why = '止损 · 向集结点后撤'
+        pace = 1.35
+        break
+      case 'relay':
+        mark = o.relocate
+          ? P(base.x * 0.44 + goal.x * 0.56, goal.z * 0.42 - 6 * F)
+          : g.route?.at(-1) || g.start || P(base.x - F * 2, -2 * F)
+        state = '中继值守'
+        why = '同步前线情报与指令'
+        avoid = o.relocate ? 4 : 0
+        break
+      case 'reserve':
+        mark = P(base.x, u.lane)
+        state = '预备待命'
+        why = '保持战力 · 保护后方指挥节点'
+        break
+      case 'resupply':
+        if (hasSupply(this, u) && (!r.ammo || d(u, base) > 7)) {
+          const truck = this.units.find((v) => v.deliveryId === u.id && v.side === s && live(v))
+          mark = truck && d(u, truck) < 9 ? truck : u
+          state = '就地待补'
+          why = truck ? '补给车前送中 · ' + Math.ceil(d(u, truck)) + ' 米' : '已报缺弹 · 待补给车调度'
+          break
+        }
+        mark = base
+        state = '后方取弹'
+        why = d(u, base) < 7 ? '仓库就近补充' : '前送中断 · 返回仓库'
+        if (d(u, base) < 7) {
+          const amount = Math.min(u.maxAmmo, r.ammo)
+          r.ammo -= amount
+          u.ammo = amount
+          this.log(s, u.name + '完成补充 · 消耗 ' + amount + ' 弹药')
+          u.cool = this.t + 2
+        }
+        break
+      case 'rally':
+        if (u.resting && !exposed) {
+          mark = u
+          state = '就地轮休'
+          why = '恢复体力 · 轮换警戒'
+          break
+        }
+        if (!u.regroup || (this.t > u.regroup.until && exposed)) {
+          const back = Math.min(1, 5 / Math.max(0.01, d(u, base)))
+          u.regroup = { x: u.x + (base.x - u.x) * back, z: u.z + (base.z - u.z) * back, until: this.t + 12 }
+        }
+        mark = u.regroup
+        avoid = 4
+        state = vehicle(u) ? '倒车避险' : '脱离接触'
+        why = vehicle(u) ? '车辆损伤 · 等待检修' : u.degrade + ' · 重整队形'
+        pace = 1.16
+        break
+      case 'seek':
+        mark = P(u.x - F * 1.4, u.z + lane * 1.2)
+        avoid = 4.6
+        state = '低姿转移'
+        why = exposed ? '来袭火力 · 搜寻侧向掩体' : '射后转移 · 规避反击'
+        if (this.t - u.lastShift > 8) u.lastShift = this.t
+        pace = 1.26
+        break
+      case 'overwatch':
+        mark = u
+        state = '交替掩护'
+        why = '压制威胁 · 掩护另一梯队'
+        break
+      case 'scout':
+        mark = rear(
+          contact || weak ? 14 : g.mission === 'recon' ? 1 : 6,
+          lane * (g.mission === 'recon' ? 3 : 9),
+        )
+        avoid = 4
+        state = contact ? '侦察报点' : '前出侦察'
+        why = contact ? '回传目视目标 · 保持退路' : '沿遮蔽物建立观察哨'
+        pace = 1.22
+        break
+      case 'baseFire': {
+        let depth =
+          { mg: 11, sniper: 18, at: 16, mortar: 36, fpv: 29, medic: 22, tow: 36, engineer: 24 }[u.role] || 18
+        if (s && c.pressure && !supportRole(u)) {
+          depth = Math.max(2, depth * (this.t > 130 ? 0.4 : 0.74))
+        }
+        if (u.role === 'supply') {
+          mark = g.route?.at(-1) || g.start || (u.supplyAmmo ? rear(24, 3 * lane) : P(base.x, base.z + 3))
+          state = '补给待命'
+          why = '低弹药或油料告急时自动前送'
+          break
+        }
+        if (technical && u.role === 'engineer' && o.forward) depth = 3
+        if (u.role === 'engineer' && !o.forward) depth = Math.max(36, Math.abs(goal.x - base.x) - 8)
+        let offset = clamp(u.lane * 0.66, -10, 10)
+        if (u.role === 'mortar' && u.lastShift > 0) offset = 8 * Math.sign(Math.cos(u.lastShift))
+        if (u.role === 'sniper' && u.lastShift > 0) offset += Math.sin(u.lastShift) * 4
+        mark = rear(depth + (weak ? 3 : 0), offset)
+        avoid = 4.3
+        state =
+          {
+            mg: '火力掩护',
+            at: '反装甲警戒',
+            sniper: '狙击观察',
+            mortar: '间瞄待命',
+            fpv: '空中监视',
+            medic: '后送待命',
+            engineer: '作业待命',
+            tow: '拖救待命',
+          }[u.role] || '外围警戒'
+        why = weak ? u.degrade + ' · 缩短暴露' : '依托掩体支援机动分队'
+        break
+      }
+      case 'secure':
+        mark = rear(u.role === 'apc' ? 4 : u.slot === 1 ? 1 : -1, lane * (u.role === 'apc' ? 1 : 3))
+        avoid = 2.2
+        state = '据点警戒'
+        why = '控制要点 · 掩护工兵与医疗'
+        break
+      case 'flank': {
+        if (!u.waypoint || d(goal, u.flankGoal || base) > 2) {
+          u.waypoint = rear(8, lane * (Math.abs(goal.z) > 10 ? 10 : 16))
+          u.flankGoal = copy(goal)
+        }
+        mark = u.waypoint
+        avoid = 2
+        if (d(u, mark) < 4 || u.stuck > 8) u.rounded = true
+        state = '侧翼包抄'
+        why = '避开正面火线 · 形成交叉射界'
+        break
+      }
+      default:
+        mark = rear(
+          g.mission === 'hold' ? 3 : technical ? 4 : u.role === 'apc' ? 4 : 1,
+          (u.role === 'apc' ? 1 : 3) * lane,
+        )
+        avoid = g.mission === 'hold' || u.style === 'steady' ? 3 : 1.4
+        state = technical
+          ? nameOf[g.mission] + '警戒'
+          : u.style === 'assault'
+            ? '突击推进'
+            : u.style === 'smoke'
+              ? '烟幕推进'
+              : '交替推进'
+        why =
+          g.mission === 'hold' ? '进入阵位 · 保持控制' : weak ? u.degrade + ' · 保守推进' : '依托地形接近目标'
+    }
+    if (
+      (exposed || contact) &&
+      !vehicle(u) &&
+      ['seek', 'rally', 'retreat', 'advance', 'flank'].includes(task) &&
+      (u.style === 'smoke' || task === 'retreat' || task === 'rally' || u.suppression > 0.54) &&
+      u.link > 0.32 &&
+      u.cover < 0.54
+    ) {
+      const p = P(u.x + F * 4, u.z)
+      if (this.smoke(u, p)) this.log(s, u.name + ' · 烟幕遮断视线，交替转移')
+    }
+    if (u.role === 'hq' && o.relocate && d(u, mark) > 6) state = '中继转移'
+    if (g.mission === 'recon' && u.role === 'scout' && dist < 8) state = '近距侦察'
+    if (task !== 'rally') u.regroup = null
+    u.endpoint =
+      mark === u
+        ? copy(u)
+        : avoid
+          ? this.nav.seek(u, mark, threat || P(mark.x + F * 25, mark.z), avoid)
+          : this.nav.free(mark, vehicle(u) ? 1.56 : 0.4)
+    Object.assign(u, {
+      task,
+      state,
+      reason: why,
+      pace,
+      nextPlan:
+        task === 'delay'
+          ? u.departure
+          : this.t + (task === 'route' ? 0.36 : (task === 'seek' ? 2.35 : 1.7) + (u.slot % 4) * 0.13),
+    })
+  }
+  runUnit(u) {
+    const s = u.side,
+      c = this.command[s],
+      o = this.orders[s],
+      before = copy(u)
+    u.moving = false
+    u.firing = this.t < u.flash
+    u.posture = 'idle'
+    const eligible = supportRole(u) || ['rifle', 'reserve', 'mg', 'scout'].includes(u.role)
+    const canServe = (!u.departure || this.t >= u.departure) && o.mission !== 'withdraw'
+    const busy =
+      u.role === 'supply'
+        ? canServe && resupply(this, u, dt)
+        : eligible && (canServe || u.carry || u.towId != null) && support(this, u, dt)
+    if (busy) {
+      u.nextPlan = 0
+      u.firing = false
+      u.targetId = null
+    } else {
+      if (this.t >= u.nextPlan || !u.endpoint) this.plan(u)
+      if (this.tick % 5 === u.id % 5 || u.aimAt == null || this.t >= u.aimAt) {
+        const t = this.acquire(u)
+        u.targetId = t?.id || null
+        u.aimAt = this.t + 0.58
+      }
+      const t = u.targetId ? this.units[u.targetId - 1] : null
+      const can = t && t.side !== s && live(t) && u.ammo && u.suppression < 0.86
+      const ready =
+        can &&
+        this.t >= u.nextFire &&
+        this.t >= u.cool &&
+        this.nav.los(u, t) &&
+        d(u, t) <= weapons[this.weapon(u, t)][0] &&
+        ((u.task !== 'retreat' && u.task !== 'seek') || d(u, t) < 9)
+      if (ready && this.shot(u, t)) {
+        u.state =
+          { mg: '压制射击', at: vehicle(t) ? '反装甲射击' : '自卫还击', sniper: '精确射击', apc: '车载压制' }[
+            u.role
+          ] || '交叉掩护'
+        u.reason = (u.observer && u.observer !== u.name ? u.observer + '引导' : '目视接触') + ' · 敌' + t.name
+      }
+      const move = !u.servicing && !u.firing && this.t > u.cool && d(u, u.endpoint) > 0.36
+      if (move) {
+        const boot = B.movement.pace * (u.style === 'assault' ? 1.18 : u.style === 'steady' ? 0.89 : 1)
+        const speed =
+          (vehicle(u) ? B.movement.vehicle : boot) *
+          (u.pace || 1) *
+          (1 - u.fatigue * 0.29 - u.load * 0.21) *
+          (u.tier === '正常' ? 1 : 0.84) *
+          (u.training < 0.8 ? 0.85 : 1) *
+          (u.role === 'apc' && u.hp < 48 ? 0.65 : 1) *
+          (u.role === 'apc' && u.fuel < 0.25 ? 0.5 : 1)
+        this.nav.move(u, u.endpoint, speed, dt)
+      }
+      u.posture = selectPosture({
+        evading: u.suppression > 0.83,
+        ready: u.firing,
+        move,
+        pinned: u.suppression > 0.5,
+        contact: can,
+        covered: u.cover > 0.39,
+      })
+      if (!move && !u.firing && can) u.yaw = Math.atan2(t.x - u.x, t.z - u.z)
+    }
+    u.moving = d(before, u) > 0.001
+    if (u.moving || u.firing || u.carry) {
+      u.peeking = false
+      u.peekOrigin = null
+    }
+    if (u.role === 'apc' && u.moving) u.fuel = Math.max(0, u.fuel - d(before, u) / 33)
+    if (u.moving) u.yaw = Math.atan2(u.x - before.x, u.z - before.z)
+    if (!busy && u.moving && u.task === 'rally' && vehicle(u)) u.yaw += Math.PI
+    if (!busy) u.stuck = !u.moving && u.endpoint && d(u, u.endpoint) > 3 ? (u.stuck || 0) + dt : 0
+    const base = d(this.bases[s], u) < 10
+    u.suppression = clamp(u.suppression - dt * (0.062 + 0.044 * u.cover))
+    u.fatigue = clamp(
+      u.fatigue +
+        dt *
+          (u.moving ? 0.0038 + 0.004 * u.load : u.firing ? 0.002 : u.resting ? -0.035 : -0.006) *
+          (vehicle(u) ? 0.35 : 1),
+    )
+    const morale =
+      (u.suppression > 0.24 ? -0.014 * u.suppression : this.t - u.lastHit > 5 ? 0.0034 * u.link : 0) +
+      (base ? 0.009 : 0) +
+      (u.task === 'rally' && this.t - u.lastHit > 4 ? 0.032 : 0) -
+      (u.link < 0.27 ? 0.0016 : 0)
+    u.morale = clamp(u.morale + dt * morale, 0.1, 0.99)
+  }
+  victory() {
+    for (const o of this.objectives) {
+      const power = [0, 0]
+      for (const u of this.units)
+        if (live(u) && d(o, u) <= B.objective.radius && u.role !== 'hq' && !supportRole(u) && !u.carry) {
+          const w = (u.role === 'apc' ? 2.6 : u.n) * (fighter(u) ? 1 : 0.48)
+          power[u.side] += w * (0.65 + 0.35 * u.morale) * (1 - 0.48 * u.suppression)
+        }
+      o.friendly = power[0]
+      o.enemy = power[1]
+      const diff = power[0] - power[1]
+      const gain = diff > 0.12 ? clamp(diff / 3, 0.24, 1) : diff < -0.12 ? -clamp(-diff / 4, 0.18, 1) : 0
+      o.progress = clamp(o.progress + (gain * dt) / B.objective.required)
+      if (o.progress > 0 && !o.began) {
+        o.began = true
+        this.log(0, '已进入' + o.name + ' · 保持局部兵力优势', 1)
+      }
+      if (o.progress >= 1 && !o.taken) {
+        o.taken = true
+        this.command[1].assess = 0
+        this.log(0, o.code + ' ' + o.name + '已控制 · 防备反击', 1)
+      }
+      if (o.progress < 0.52 && o.taken) {
+        o.taken = false
+        this.command[1].assess = 0
+        this.log(0, o.code + ' ' + o.name + '失守 · 重新评估主攻方向', 2)
+      }
+    }
+    const forced = this.command[0].retreat != null && this.t - this.command[0].retreat > 18
+    const count = this.objectives.filter((o) => o.taken).length
+    const defeated = !this.units.some((u) => !u.side && active(u))
+    const eliminated = !this.units.some((u) => u.side && active(u))
+    const clear = count === 3 || (eliminated && count >= 1)
+    if (forced || clear || defeated || this.t >= this.limit) {
+      const win = !forced && clear
+      const reason = forced
+        ? '主动脱离 · 保存剩余战力'
+        : count === 3
+          ? '三个据点全部控制'
+          : win
+            ? '敌方作战分队已瓦解'
+            : defeated
+              ? '机动与火力分队失去战力'
+              : '行动超时 · 保持 ' + count + ' / 3 个据点'
+      this.result = { win, reason }
+      this.log(-1, reason, 1)
+    }
+  }
+  step() {
+    if (this.result) return
+    this.t = ++this.tick / 10
+    this.smokes = this.smokes.filter((v) => v.end > this.t)
+    if (this.tick % 15 === 0) for (const s of [0, 1]) this.band[s] = Math.min(3, this.band[s] + 1)
+    this.nav.update()
+    this.deliver()
+    updateSupport(this, dt)
+    if (this.tick === 1 || this.tick % 5 === 0) {
+      for (const s of [0, 1]) this.sense(s)
+      for (const s of [0, 1]) {
+        this.strategy(s)
+        this.coordinate(s)
+      }
+    }
+    this.salvos()
+    // Rotate the first side each tick so a fixed role in the deployment list has no initiative privilege.
+    const start = this.tick % this.units.length
+    for (let i = 0; i < this.units.length; i++) {
+      const u = this.units[(start + i) % this.units.length]
+      if (live(u)) this.runUnit(u)
+    }
+    this.victory()
+  }
+}

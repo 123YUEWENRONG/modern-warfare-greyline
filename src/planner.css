@@ -1,0 +1,692 @@
+/* Field command and open-theatre briefing */
+.theaterbar,
+.theaterbar > div,
+#targets,
+.pcart #pbar,
+#pbar > div,
+#pcap,
+#planner header,
+#planner header > div,
+#pnav,
+.pobject,
+.pnodes,
+.pcrew {
+  display: flex;
+  align-items: center;
+}
+.theaterbar,
+.pcart #pbar,
+#planner header,
+.psection,
+.pheading,
+.unitassign {
+  justify-content: space-between;
+}
+.theaterbar {
+  gap: 8px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+.theaterbar > div {
+  gap: 4px;
+}
+.theaterbar small {
+  color: var(--quiet);
+  margin-right: 10px;
+  font-size: 13px;
+}
+.theaterbar button {
+  border: 1px solid var(--line);
+  padding: 6px 18px;
+  color: #b8c4c7;
+  background: #142328;
+}
+.theaterbar .chosen {
+  color: var(--gold);
+  border-color: #eb964f91;
+  background: #fe903e19;
+}
+#targets {
+  gap: 4px;
+}
+#targets button {
+  position: relative;
+  gap: 6px;
+  border: 1px solid var(--line);
+  background: #1b2b31;
+  height: 34px;
+  padding: 3px 8px;
+  min-width: 65px;
+  font: 13px var(--mono);
+}
+#targets button b,
+#targets button i {
+  color: var(--gold);
+}
+#targets button.held b,
+#targets button.held i {
+  color: #84e2c6;
+}
+#targets button i {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  background: currentColor;
+}
+#targets button:hover {
+  background: #34464b;
+}
+.planopen {
+  width: 100%;
+  color: var(--ice);
+  background: #78daff12;
+  padding: 8px 15px;
+  font-size: 13px;
+  justify-content: flex-start;
+}
+.planopen kbd {
+  margin-left: auto;
+  font-size: 11px;
+  padding: 0 5px;
+}
+@media (min-width: 961px) and (min-height: 601px) {
+  .orderbody {
+    max-height: calc(100vh - 364px);
+  }
+  .room:not(.report) .briefgrid {
+    margin: clamp(13px, 2vh, 25px) 0;
+  }
+  .room:not(.report) .briefhead {
+    flex-direction: row-reverse;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .mapboard .chart {
+    width: auto;
+    max-width: 100%;
+    height: min(41vh, 360px);
+    aspect-ratio: 1.55;
+    margin: 14px auto;
+  }
+  .room:not(.report) .mapboard > p:first-of-type {
+    min-height: auto;
+  }
+  .room:not(.report) .briefhead h2 {
+    font-size: 28px;
+  }
+  .room:not(.report) .briefbottom {
+    padding: 10px 0;
+  }
+}
+@media (max-height: 800px) {
+  .theaterbar {
+    padding: 8px 0;
+  }
+  .theaterbar button {
+    padding: 4px 14px;
+  }
+}
+@media (max-width: 620px) {
+  .theaterbar {
+    padding: 9px 0;
+    gap: 4px;
+  }
+  .theaterbar > div {
+    gap: 3px;
+  }
+  .theaterbar small {
+    display: none;
+  }
+  .theaterbar button {
+    font-size: 12px;
+    padding: 7px clamp(5px, 1.9vw, 12px);
+    min-height: 38px;
+  }
+}
+#planner {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: radial-gradient(ellipse at top right, #1b3036, #101d22 75%);
+  padding: env(safe-area-inset-top) max(16px, env(safe-area-inset-right)) env(safe-area-inset-bottom)
+    max(16px, env(safe-area-inset-left));
+  color: #dfe9e7;
+}
+#planner header {
+  min-height: 70px;
+  border-bottom: 1px solid var(--line);
+}
+#planner header > div {
+  gap: 12px;
+}
+#planner header strong {
+  font-size: 20px;
+  letter-spacing: 0.09em;
+}
+#planner header span {
+  margin-left: 7px;
+  color: var(--quiet);
+  font-size: 13px;
+}
+#planner .mark {
+  width: 26px;
+}
+#planner button {
+  padding: 7px 12px;
+  gap: 5px;
+  color: #c7d3d4;
+  min-height: 34px;
+}
+#planner button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+#planner button:hover:enabled {
+  color: #fff;
+  background-color: #ffffff13;
+}
+#planner button[data-tool='apply'] {
+  border: 1px solid #74959f;
+  color: #ddf6ff;
+}
+#planner button[data-tool='start'],
+#planner button[data-tool='apply']:last-child {
+  color: #0e181c;
+  background: var(--amber);
+  font-weight: 700;
+  padding: 9px 18px;
+}
+#planner button[data-tool='start']:hover {
+  background: var(--gold);
+}
+.pmain {
+  flex: 1;
+  display: grid;
+  grid-template-columns: clamp(285px, 24vw, 354px) minmax(0, 1fr);
+  min-height: 0;
+  gap: 18px;
+  padding: 16px 0;
+}
+.pmain aside {
+  display: flex;
+  flex-direction: column;
+  background: #0c171bd9;
+  border: 1px solid var(--line);
+  min-height: 0;
+  min-width: 0;
+}
+#groups {
+  padding: 14px;
+}
+#groups > div:last-child {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.pheading,
+.psection,
+.unitassign {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+.pheading {
+  margin-bottom: 10px;
+}
+#planner small {
+  color: #90a7ad;
+  font-size: 12px;
+  font-weight: 400;
+}
+#groups button {
+  background: #17252a;
+  border: 1px solid #a3bcc126;
+  justify-content: flex-start;
+  font-weight: 600;
+}
+#groups button i {
+  width: 7px;
+  height: 7px;
+  background: var(--c);
+  margin-right: 5px;
+}
+#groups button b {
+  margin-left: auto;
+  font: 13px var(--mono);
+  color: var(--c);
+}
+#groups button.on {
+  color: var(--c);
+  background: color-mix(in srgb, var(--c) 12%, #0f1d22);
+  border-color: var(--c);
+}
+#pnav {
+  border-block: 1px solid var(--line);
+}
+#pnav button {
+  flex: 1;
+  border-bottom: 2px solid transparent;
+  font-size: 13px;
+  font-weight: bold;
+  color: #95aaad;
+}
+#pnav button.on {
+  color: var(--team);
+  border-color: var(--team);
+}
+#pedit {
+  overflow: auto;
+  overscroll-behavior: contain;
+  flex: 1;
+  min-height: 0;
+  padding: 14px;
+}
+#pedit p {
+  font-size: 12px;
+  line-height: 1.6;
+  color: #97aeb2;
+}
+#pedit > button {
+  font-size: 12px;
+  color: var(--quiet);
+  padding: 8px 0;
+  margin-top: 10px;
+}
+.psection {
+  font-size: 13px;
+  margin: 0 0 9px;
+}
+.pobject {
+  gap: 4px;
+  margin-bottom: 14px;
+}
+#pedit .pobject button {
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  padding: 6px 3px;
+  background: #16252a;
+  border: 1px solid var(--line);
+}
+.pobject b {
+  font: 700 15px var(--mono);
+  color: var(--gold);
+}
+#pedit .pobject button.on {
+  background: #ff993818;
+  border-color: #fe984a99;
+  color: var(--gold);
+}
+.pfields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 9px;
+  margin-bottom: 17px;
+}
+.pfields label {
+  color: var(--quiet);
+  font-size: 12px;
+}
+#planner select {
+  display: block;
+  width: 100%;
+  color: #dfe9e7;
+  border: 1px solid var(--line);
+  background: #15252b;
+  padding: 5px;
+  font-size: 13px;
+  margin-top: 3px;
+  min-height: 34px;
+}
+#planner .unitassign {
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--quiet);
+  padding: 6px 0;
+}
+#planner .unitassign b {
+  font-size: 13px;
+  color: var(--white);
+  margin-right: 5px;
+}
+#planner .unitassign select {
+  width: 90px;
+  margin: 0;
+}
+.pnodes,
+.pcrew {
+  gap: 5px;
+  flex-wrap: wrap;
+  margin: 0 0 14px;
+}
+#pedit .pnodes button,
+.pcrew span {
+  background: #9dbfc112;
+  font-size: 12px;
+  padding: 4px 7px;
+  min-height: 0;
+}
+#pedit .pnodes button {
+  color: var(--team);
+  font-family: var(--mono);
+  padding: 6px 8px;
+}
+.pcart {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+#pbar {
+  gap: 4px;
+  padding-bottom: 12px;
+}
+#pbar > div {
+  gap: 5px;
+}
+#pbar button {
+  border: 1px solid var(--line);
+  font-size: 13px;
+}
+#pbar button.on {
+  color: #0b171b;
+  background: var(--team);
+  font-weight: bold;
+}
+#pview {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: #081418;
+  border: 1px solid #aec8cd4d;
+}
+#pview canvas {
+  position: absolute;
+  inset: 0;
+  touch-action: none;
+}
+#baseChart {
+  opacity: 0;
+  pointer-events: none;
+}
+#drawChart {
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+}
+.pzoom {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  background: #0a1419e3;
+  border: 1px solid var(--line);
+}
+.pzoom button {
+  width: 34px;
+  padding: 4px;
+}
+#pcap {
+  padding-top: 10px;
+  gap: 14px;
+  font-size: 13px;
+  color: #acbfc3;
+}
+#pcap b {
+  color: var(--team);
+}
+#pcap small {
+  margin-left: auto;
+  font-family: var(--mono);
+}
+@media (max-width: 1100px), (max-height: 620px) {
+  #planner {
+    padding-inline: max(8px, env(safe-area-inset-left)) max(8px, env(safe-area-inset-right));
+  }
+  #planner header {
+    min-height: 51px;
+  }
+  #planner header strong {
+    font-size: 16px;
+  }
+  #planner header > div {
+    gap: 7px;
+  }
+  #planner header button,
+  #planner button[data-tool='start'] {
+    font-size: 13px;
+    padding: 6px 10px;
+  }
+  .pmain {
+    grid-template-columns: 254px minmax(0, 1fr);
+    gap: 9px;
+    padding-block: 9px;
+  }
+  #groups,
+  #pedit {
+    padding: 9px;
+  }
+  #groups button {
+    padding: 4px 8px;
+    font-size: 13px;
+  }
+  #pbar {
+    padding-bottom: 7px;
+  }
+  #pbar button {
+    font-size: 12px;
+    padding: 5px 8px;
+  }
+  #pcap {
+    font-size: 12px;
+    padding-top: 5px;
+  }
+  #pcap small {
+    display: none;
+  }
+  #planner .mark {
+    width: 20px;
+  }
+}
+@media (max-height: 600px) and (orientation: landscape) {
+  #groups .pheading {
+    display: none;
+  }
+  #planner header {
+    min-height: 43px;
+  }
+  #planner header button,
+  #planner button[data-tool='start'] {
+    min-height: 31px;
+    padding: 4px 10px;
+  }
+  .pmain {
+    grid-template-columns: 228px minmax(0, 1fr);
+    padding: 5px 0;
+    gap: 6px;
+  }
+  #groups {
+    padding: 4px;
+  }
+  #groups > div:last-child {
+    grid-template-columns: repeat(4, 1fr);
+    gap: 3px;
+  }
+  #groups button {
+    font-size: 12px;
+    justify-content: center;
+    padding: 2px;
+    gap: 3px;
+  }
+  #groups button b {
+    font-size: 10px;
+    margin-left: 0;
+  }
+  #groups button i {
+    display: none;
+  }
+  #pnav button {
+    padding: 4px;
+    min-height: 30px;
+    font-size: 12px;
+  }
+  #pbar {
+    padding-bottom: 4px;
+  }
+  #pbar > div {
+    gap: 3px;
+  }
+  #pbar button {
+    padding: 3px 6px;
+    min-height: 30px;
+  }
+  #pcap {
+    font-size: 11px;
+    gap: 7px;
+    padding-top: 2px;
+  }
+  .pzoom {
+    right: 5px;
+    bottom: 5px;
+  }
+  #planner .pzoom button {
+    width: 30px;
+    min-height: 30px;
+  }
+  #pedit .pobject button {
+    font-size: 11px;
+  }
+  #planner header span {
+    display: none;
+  }
+}
+@media (max-width: 700px) and (orientation: portrait), (max-aspect-ratio: 4/5) {
+  #planner header span,
+  #groups .pheading {
+    display: none;
+  }
+  #planner header > div {
+    gap: 4px;
+  }
+  #planner header strong {
+    letter-spacing: 0.02em;
+  }
+  #planner header button,
+  #planner button[data-tool='start'] {
+    font-size: 12px;
+    padding: 6px 9px;
+    min-height: 36px;
+  }
+  .pmain {
+    display: flex;
+    flex-direction: column-reverse;
+    gap: 6px;
+    padding: 7px 0;
+  }
+  .pmain aside {
+    flex: 1;
+  }
+  .pcart {
+    height: clamp(230px, calc(67vw + 70px), 50%);
+    flex: none;
+  }
+  #pbar > div {
+    gap: 3px;
+  }
+  #pbar button {
+    padding: 4px clamp(3px, 1.7vw, 11px);
+  }
+  #groups {
+    padding: 6px;
+  }
+  #groups > div:last-child {
+    grid-template-columns: repeat(4, 1fr);
+    gap: 4px;
+  }
+  #groups button {
+    padding: 5px 7px;
+    gap: 4px;
+  }
+  #groups button i {
+    margin-right: 1px;
+  }
+  #pcap {
+    gap: 8px;
+    font-size: 11px;
+  }
+  .pzoom {
+    right: 3px;
+    bottom: 4px;
+  }
+  .pfields {
+    gap: 7px;
+    margin-bottom: 12px;
+  }
+  #pedit .pobject button {
+    flex-direction: row;
+    gap: 5px;
+    min-height: 36px;
+  }
+  #pedit .pobject {
+    margin-bottom: 8px;
+  }
+  .psection {
+    margin-bottom: 6px;
+  }
+}
+@media (max-width: 385px) {
+  #planner .mark {
+    display: none;
+  }
+  #planner header strong {
+    font-size: 14px;
+  }
+  #pbar button {
+    font-size: 11px;
+    padding: 5px;
+  }
+  #planner header button,
+  #planner button[data-tool='start'] {
+    padding: 5px 6px;
+  }
+}
+@media (max-height: 600px) and (max-width: 602px) and (orientation: landscape) {
+  .pmain {
+    grid-template-columns: 196px minmax(0, 1fr);
+  }
+  #pbar button {
+    font-size: 10px;
+    padding: 3px;
+  }
+}
+
+.sequence {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+#sequence {
+  font: 600 14px var(--mono);
+  color: var(--gold);
+  padding: 7px 10px;
+  background: #19292e;
+  border: 1px solid #a0bfbd50;
+}
+#briefChart {
+  cursor: pointer;
+  touch-action: manipulation;
+}
+@media (max-width: 960px), (max-height: 600px) {
+  body:has(.handheld) #toast {
+    bottom: calc(132px + env(safe-area-inset-bottom));
+    font-size: 12px;
+    max-width: 94vw;
+    width: max-content;
+  }
+}

@@ -1,4 +1,5 @@
 import * as T from 'three'
+import { signature, sightRange } from './field.js'
 import { buildTerrain } from './terrain.js'
 import { buildModels } from './models.js'
 const rand = Math.random,
@@ -104,7 +105,10 @@ export class World {
     renderer.shadowMap.enabled = opt.quality !== 0
     renderer.shadowMap.type = T.PCFShadowMap
     renderer.setClearColor(0x55696d)
-    const sun = new T.DirectionalLight(0xffead0, s.stage === 2 ? 1.57 : 2.22)
+    const weather = s.weather || { wet: s.stage === 2 ? 1 : 0, snow: 0, windX: 0, windZ: 0 }
+    const snow = weather.snow > 0.45,
+      rain = !snow && weather.wet > 0.4
+    const sun = new T.DirectionalLight(snow ? 0xeff7ff : 0xffead0, rain ? 1.78 : snow ? 2.04 : 2.22)
     sun.position.set(-63, 97.5, -42)
     sun.castShadow = true
     sun.shadow.mapSize.setScalar(opt.quality === 2 ? 4096 : 2048)
@@ -112,24 +116,39 @@ export class World {
     sun.shadow.bias = -0.0002
     sun.shadow.normalBias = 0.035
     sun.shadow.radius = 2
-    scene.add(new T.HemisphereLight(0xdaf2ff, 0xaeaaa1, 1.57), sun)
+    scene.add(new T.HemisphereLight(0xdaf2ff, snow ? 0xd7e5ec : 0xaeaaa1, snow ? 2.08 : 1.57), sun)
     scene.fog = new T.Fog(0x809694, s.stage === 2 ? 300 : 310, 430)
     this.resetCamera(true)
-    if (s.stage === 2) {
-      let positions = new Float32Array(6 * 1460)
-      for (let i = 0; i < positions.length; i += 6) {
-        let x = rand() * 185 - 92.5,
-          z = rand() * 138 - 69,
-          y = rand() * 13
-        positions.set([x, y, z, x - 0.12, y + 0.65, z - 0.05], i)
+    if (rain || snow) {
+      const stride = snow ? 3 : 6
+      const positions = new Float32Array(stride * [710, 1280, 1870][opt.quality])
+      for (let i = 0; i < positions.length; i += stride) {
+        const x = rand() * 184 - 92,
+          z = rand() * 132 - 66,
+          y = rand() * 14
+        positions.set([x, y, z], i)
+        if (rain) positions.set([x - weather.windX * 0.4, y + 0.56, z - weather.windZ * 0.4], i + 3)
       }
-      const g = new T.BufferGeometry()
-      g.setAttribute('position', new T.BufferAttribute(positions, 3))
-      this.rain = new T.LineSegments(
-        g,
-        new T.LineBasicMaterial({ color: 0xcadbe0, opacity: 0.22, transparent: true, depthWrite: false }),
-      )
-      scene.add(this.rain)
+      const geom = new T.BufferGeometry()
+      geom.setAttribute('position', new T.BufferAttribute(positions, 3).setUsage(T.DynamicDrawUsage))
+      const mesh = snow
+        ? new T.Points(
+            geom,
+            new T.PointsMaterial({
+              color: 0xf4fcff,
+              size: 1.75,
+              sizeAttenuation: false,
+              opacity: 0.64,
+              transparent: true,
+              depthWrite: false,
+            }),
+          )
+        : new T.LineSegments(
+            geom,
+            new T.LineBasicMaterial({ color: 0xcadbe0, opacity: 0.23, transparent: true, depthWrite: false }),
+          )
+      scene.add(mesh)
+      this.precip = { mesh, weather, stride, snow }
     }
     this.terrain = buildTerrain(scene, s.map, opt.quality)
     this.models = buildModels(scene, opt.quality)
@@ -159,11 +178,7 @@ export class World {
     this.near = s.units.filter((u) => u.side === 0 && live(u))
     this.eyes = this.near.map((u) => ({
       u,
-      range:
-        u.sight *
-        (s.stage === 2 ? 0.88 : 1) *
-        (1 - 0.33 * u.suppression) *
-        (u.role === 'scout' && s.orders[0].mission === 'recon' ? 1.15 : 1),
+      range: sightRange(s, u),
     }))
     const confirmed = s.intel[0].filter((i) => s.t - i.time <= 0.51 && i.confidence > 0.06)
     this.visibility.clear()
@@ -171,7 +186,7 @@ export class World {
       if (u.evacuated || (u.side === 0 && u.towedBy == null && u.carrierId == null)) continue
       const current = live(u) && !u.disabled
       if (current && !confirmed.some((i) => i.id === u.id)) continue
-      const factor = ['apc', 'tow', 'supply'].includes(u.role) ? 1.2 : 1 - 0.15 * (u.cover || 0)
+      const factor = signature(u)
       if (this.inSight(u, factor, current ? u.id : null)) this.visibility.add(u.id)
     }
     this.known = confirmed.filter((i) => this.visibility.has(i.id))
@@ -351,7 +366,8 @@ export class World {
       o.material.opacity = opacity * Math.min(1, t * 9) * (1 - t * t)
       o.material.rotation += 0.13 * dt
       o.scale.setScalar(size * (0.55 + t * 0.95))
-      o.position.x += drift * dt
+      o.position.x += (drift * 0.45 + (this.s.weather?.windX || 0)) * dt
+      o.position.z += (this.s.weather?.windZ || 0) * dt
       o.position.y += rise * dt
     })
   }
@@ -389,8 +405,18 @@ export class World {
           : null)
     this.cue = shooter || (side === 1 || k === 'explosion' ? e : null)
     if (this.fog && this.cue && !this.visibleCue(this.cue)) return
+    if (k === 'act') {
+      // The action cue belongs to friendly equipment. Enemy action noises
+      // are represented by fallible clues, never a true-position audio ping.
+      if (!side) this.sound.event(e, clamp((v.x / this.w) * 2 - 1, -1, 1), dist(this.focus, e))
+      return
+    }
     this.sound.event(e, clamp((v.x / this.w) * 2 - 1, -1, 1), dist(this.focus, e))
-    if (k === 'explosion' || k === 'hit' || k === 'repair') {
+    if (k === 'melee') {
+      if (!e.hit) return
+      const p = { x: x + (tx - x) * 0.7, z: z + (tz - z) * 0.7 }
+      if (!this.fog || this.inSight(p)) this.puff(p.x, 1.19, p.z, 0.48, 0xbdac91, 0.62, 0.28, 0.1)
+    } else if (k === 'explosion' || k === 'hit' || k === 'repair') {
       let big = k === 'explosion',
         r = big ? 2.2 : 0.3
       this.flash(x, 0.45, z, r, 0.26, k === 'repair' ? 0x76c9fb : 0xff9632)
@@ -500,15 +526,24 @@ export class World {
     if (!anim && this.frameId === frameId) return
     this.frameId = frameId
     this.updateCamera()
-    if (this.rain && anim) {
-      const a = this.rain.geometry.attributes.position
-      for (let i = 0; i < a.array.length; i += 6) {
-        let y = a.array[i + 1] - anim * 11
-        if (y < 0) y += 13
-        a.array[i + 1] = y
-        a.array[i + 4] = y + 0.65
+    if (this.precip && anim) {
+      const { mesh, weather, stride, snow } = this.precip
+      const attr = mesh.geometry.attributes.position,
+        a = attr.array
+      for (let i = 0; i < a.length; i += stride) {
+        const gust = snow ? Math.sin(i * 0.735 + s.t * 1.5) * 0.34 : 0
+        const x = a[i] + anim * (weather.windX * (snow ? 2 : 7) + gust)
+        const z = a[i + 2] + anim * (weather.windZ * (snow ? 2 : 7) + gust * 0.42)
+        a[i] = ((x + 276) % 184) - 92
+        a[i + 1] = (a[i + 1] + 56 - anim * (snow ? 1.42 + 0.05 * (i % 13) : 11)) % 14
+        a[i + 2] = ((z + 198) % 132) - 66
+        if (!snow) {
+          a[i + 3] = a[i] - weather.windX * 0.4
+          a[i + 4] = a[i + 1] + 0.56
+          a[i + 5] = a[i + 2] - weather.windZ * 0.4
+        }
       }
-      a.needsUpdate = true
+      attr.needsUpdate = true
     }
     if (this.lastVis !== s.tick) this.refreshContacts()
     if (this.fogPlane.visible !== (this.fog && this.shade) || s.t - this.lastMask >= 0.39) this.refreshMask()

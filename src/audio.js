@@ -200,6 +200,43 @@ function kit(sound) {
     }
     g(0.03, 1.16, 0.17, 310, 2170, 0.89, 0.98)
   })
+  // Restrained, near-field equipment sounds. Each cue plays once when
+  // equipment is picked up, so interrupted work never implies completion.
+  sample('clip', 0.51, 0.64, (g, r) => {
+    g(0.001, 0.86, 0.017, 850, 5100)
+    r(0.003, 0.18, 0.026, 621, -125)
+    g(0.058, 0.34, 0.063, 1230, 5850, 0.014)
+    g(0.221, 1.1, 0.026, 294, 4700)
+    r(0.223, 0.24, 0.042, 315, 183)
+    g(0.245, 0.6, 0.006, 1950, 7300)
+  })
+  sample('bolt', 0.49, 0.65, (g, r) => {
+    for (const t of [0.001, 0.115, 0.194]) {
+      g(t, 0.82, 0.015, 920, 8150)
+      g(t + 0.01, 0.6, 0.029, 370, 2670)
+      r(t, 0.15, 0.018, 1540, 435)
+    }
+  })
+  sample('canvas', 0.79, 0.58, (g, r) => {
+    g(0.01, 0.42, 0.061, 460, 5950, 0.09, 0.1)
+    g(0.27, 0.59, 0.096, 590, 4900, 0.082, 0.067)
+    r(0.232, 0.11, 0.052, 73, 99, 0.004)
+    g(0.25, 0.67, 0.059, 94, 450)
+  })
+  sample('boots', 0.89, 0.59, (g, r) => {
+    for (const t of [0.001, 0.214, 0.397, 0.57]) {
+      r(t, 0.15, 0.041, 64, 78, 0.002)
+      g(t, 0.63, 0.047, 65, 823, 0.003)
+      g(t + 0.021, 0.27, 0.051, 860, 4100, 0.008)
+    }
+  })
+  sample('probe', 0.52, 0.49, (g, r) => {
+    for (const t of [0.012, 0.29]) {
+      g(t, 0.19, 0.017, 1400, 5200)
+      r(t, 0.17, 0.014, 1330, 0, 0.002, 0.035)
+      r(t, 0.025, 0.012, 2660)
+    }
+  })
   sample('click', 0.086, 0.54, (g, r) => {
     g(0, 0.5, 0.007, 1050, 5100, 0.0002)
     r(0, 0.3, 0.009, 413, 352, 0.0002)
@@ -234,9 +271,39 @@ function kit(sound) {
       r(0, (73 / hz) ** 1.5, 1.41, hz, -0.4, 1.43 + 0.37 * random(), 3.42)
     g(0, 0.11, 1.7, 153, 722, 1.9, 3.3)
   })
+  // Fabric rustle on a miss, a short wooden knock and padded thump on contact.
+  sample('swing', 0.26, 0.57, (g) => {
+    g(0, 0.66, 0.035, 310, 1630, 0.036, 0.048)
+    g(0.016, 0.22, 0.045, 1320, 5400, 0.038)
+  })
+  sample('stock', 0.34, 0.78, (g, r) => {
+    g(0, 0.61, 0.011, 708, 4160)
+    g(0.003, 1.27, 0.044, 90, 590)
+    r(0.002, 0.29, 0.026, 188, 188)
+    r(0.006, 0.53, 0.039, 83, 83)
+    g(0.035, 0.21, 0.053, 580, 2600, 0.015)
+  })
   return bank
 }
 
+const actionClips = {
+  reload: 'clip',
+  switchAmmo: 'clip',
+  jam: 'bolt',
+  barrel: 'bolt',
+  smoke: 'clip',
+  repair: 'repair',
+  disarm: 'probe',
+  inspect: 'canvas',
+  treat: 'canvas',
+  setup: 'order',
+  relocate: 'order',
+  tow: 'repair',
+  camo: 'canvas',
+  stretcher: 'canvas',
+  bound: 'boots',
+  evade: 'boots',
+}
 const limits = {
   shot: 0.058,
   heavy: 0.103,
@@ -424,6 +491,37 @@ export class Sound {
     if (!this.ctx || this.mode !== 'battle' || !this.volume) return
     const t = this.ctx.currentTime,
       k = fx.type
+    if (k === 'melee') {
+      if (distance >= 38 || t - this.last.melee < 0.09) return
+      this.last.melee = t
+      const gain = (fx.hit ? 0.5 : 0.24) * (1 - distance / 38)
+      this._play(
+        fx.hit ? 'stock' : 'swing',
+        'world',
+        gain,
+        pan,
+        1 + this.rand() * 0.09,
+        0,
+        7600 / (1 + 0.05 * distance),
+      )
+      return
+    }
+    if (k === 'act') {
+      const clip = actionClips[fx.action]
+      if (
+        !clip ||
+        fx.side !== 0 ||
+        distance > 43 ||
+        t - this.last['gear-' + clip] < 0.51 ||
+        t - this.last.gear < 0.19
+      )
+        return
+      this.last.gear = t
+      this.last['gear-' + clip] = t
+      const gain = (clip === 'boots' ? 0.17 : 0.33) * (1 - distance / 46)
+      this._play(clip, 'world', gain, pan, 0.97 + 0.063 * this.rand(), 0.01, 9100 / (1 + 0.035 * distance))
+      return
+    }
     if (!limits[k] || t - this.last[k] < limits[k]) return
     this.last[k] = t
     const d = clamp(distance, 0, 140)
@@ -433,9 +531,21 @@ export class Sound {
     const delay = d * 0.00135 + 0.009 * (1 + this.rand())
     const clip = k === 'shot' ? 'shot' + Math.floor((1 + this.rand()) * 1.5) : k
     this._play(clip, 'world', level, pan, rate, delay, cutoff)
-    if (k === 'shot' && this.rand() > 0.05) {
-      this._play(clip, 'world', level * 0.79, pan, rate * 0.966, delay + 0.092, cutoff)
-      if (this.rand() > -0.22) this._play(clip, 'world', level * 0.85, pan, rate * 1.012, delay + 0.183, cutoff)
+    if (k === 'shot' || k === 'heavy') {
+      const count = fx.burst === 'long' ? 5 : fx.burst === 'short' ? 3 : 1
+      for (let j = 1; j < count; j++) {
+        const repeat = k === 'heavy' ? 'shot1' : clip
+        const amp = (k === 'heavy' ? 0.45 : 0.74) * level * (1 - 0.035 * j)
+        this._play(
+          repeat,
+          'world',
+          amp,
+          pan,
+          rate * (1 + 0.041 * this.rand()),
+          delay + j * 0.083 + 0.005 * this.rand(),
+          cutoff,
+        )
+      }
     }
   }
   dispose() {

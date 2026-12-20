@@ -16,6 +16,11 @@ const field = (key, title, value, opts) =>
 const xy = (p) => Math.round(p.x) + ' / ' + Math.round(p.z)
 const live = (u) => u.side === 0 && u.n && !u.wreck && !u.abandoned
 
+// A vehicle, trailer or radio post is one selectable unit but is not an infantryman.
+const onFoot = (u) => !['apc', 'tow', 'hq', 'supply'].includes(u.role)
+const strength = (units) => units.reduce((n, u) => n + (onFoot(u) ? u.n : 0), 0)
+const summary = (units) => strength(units) + ' 人 · ' + units.length + ' 单位'
+
 export function movedPlan(data, p) {
   for (const g of data.groups) {
     if (p.group && p.group !== 'all' && p.group !== g.key) continue
@@ -91,6 +96,8 @@ export class Planner {
     )
     this.mode = 'route'
     this.tab = 'mission'
+    this.selection = new Set()
+    this.box = null
     this.undo = []
     this.zoom = 1
     this.dx = this.dy = 0
@@ -100,7 +107,7 @@ export class Planner {
     const title = this.deploy ? '推演部署' : '战术调整'
     const th = theaters[b.cfg.theater]
     $('#modal').innerHTML = `<section id="planner" role="dialog" aria-label="${title}">
-   <header><div>${mark}<strong>${title}</strong><span>${th.name}　/　${clock(this.s.t)}</span></div>
+   <header><div>${mark}<strong>${title}</strong><b id="pcount"></b><span>${th.name}　/　${clock(this.s.t)}</span></div>
    <div>${bt('cancel', '取消')}${bt('apply', this.deploy ? '应用计划' : '下达指令')}${this.deploy ? bt('start', '开始行动' + icon('play', 15)) : ''}</div></header>
    <div class="pmain">
     <aside><div id="groups"></div><nav id="pnav"></nav><div id="pedit"></div></aside>
@@ -144,6 +151,7 @@ export class Planner {
     this.save()
     const v = el.value
     if (unit) {
+      this.selection.delete(+unit)
       for (const g of this.data.groups) g.ids = g.ids.filter((id) => id !== +unit)
       this.data.groups[+v].ids.push(+unit)
     } else {
@@ -161,6 +169,10 @@ export class Planner {
         return
       case 'apply':
       case 'start': {
+        if ([...this.selection].some((id) => !g.ids.includes(id))) {
+          this.app.toast('请先点「编入' + g.name + '组」或「取消选择」')
+          return
+        }
         this.b.selectedGroup = g.key
         this.b.submitPlan(this.data)
         this.app.action('close')
@@ -168,18 +180,38 @@ export class Planner {
         this.app.toast(this.deploy ? '编组与路线已部署' : '计划已发出 · 等待通信确认')
         return
       }
+      case 'unselect':
+        this.selection.clear()
+        break
+      case 'assign': {
+        if (!this.selection.size) return
+        const members = this.s.units.filter((u) => live(u) && this.selection.has(u.id))
+        if (members.some((u) => !g.ids.includes(u.id))) {
+          this.save()
+          for (const t of this.data.groups) if (t !== g) t.ids = t.ids.filter((id) => !this.selection.has(id))
+          for (const u of members) if (!g.ids.includes(u.id)) g.ids.push(u.id)
+        }
+        this.app.toast(summary(members) + ' 已编入' + g.name + '组')
+        this.selection.clear()
+        break
+      }
       case 'group':
         this.index = +i
-        this.mode = 'route'
+        if (this.mode !== 'box') this.mode = 'route'
         break
       case 'tab':
         this.tab = i
+        if (i === 'units') this.mode = 'box'
+        else if (this.mode === 'box') this.mode = 'route'
         $('#pedit').scrollTop = 0
         break
       case 'mode':
         this.mode = i
+        this.tab = i === 'box' ? 'units' : 'mission'
+        $('#pedit').scrollTop = 0
         break
       case 'undo':
+        this.selection.clear()
         this.restore()
         break
       case 'clear':
@@ -191,6 +223,7 @@ export class Planner {
         this.data = clone(this.initial)
         break
       case 'default':
+        this.selection.clear()
         this.save()
         this.data = defaultPlan(this.s)
         break
@@ -224,18 +257,32 @@ export class Planner {
       units = this.s.units.filter(live),
       active = units.filter((u) => g.ids.includes(u.id))
     this.root.style.setProperty('--team', teams[this.index].color)
+    const selecting = this.mode === 'box'
+    if (!selecting) this.selection.clear()
+    this.root.classList.toggle('picking', selecting)
+    $('#pcount').textContent = '我方 ' + strength(units) + ' 人'
     $('#groups').innerHTML =
-      `<div class="pheading">行动编组 <small>${units.length} 单位　/　${units.filter((u) => !['apc', 'tow', 'hq', 'supply'].includes(u.role)).reduce((n, u) => n + u.n, 0)} 人</small></div><div>${teams.map((t, i) => bt('group/' + i, `<i></i>${t.name}<b>${units.filter((u) => this.data.groups[i].ids.includes(u.id)).length}</b>`, this.index === i, 'style="--c:' + t.color + '"')).join('')}</div>`
+      `<div class="pheading">行动编组 <small>我方 ${summary(units)}</small></div><div>${teams
+        .map((t, i) => {
+          const members = units.filter((u) => this.data.groups[i].ids.includes(u.id))
+          return bt(
+            'group/' + i,
+            `<i></i>${t.name}<b>${strength(members)}人</b>`,
+            this.index === i,
+            `style="--c:${t.color}" title="${t.name}组 · ${summary(members)}" aria-pressed="${this.index === i}"`,
+          )
+        })
+        .join('')}</div>`
     $('#pnav').innerHTML =
       bt('tab/mission', '任务计划', this.tab === 'mission') + bt('tab/units', '调整编组', this.tab === 'units')
     const at = this.s.objectives.find((o) => dist(o, g.goal) < 1)
     const edit = $('#pedit')
     const scroll = edit.scrollTop
     if (this.tab === 'units') {
-      edit.innerHTML = `<p>点选小队右侧的编组即可改编。</p>${units
+      edit.innerHTML = `<p>在地图上框选，选择上方编组，再点「编入」。也可逐队调整。</p>${units
         .map((u) => {
           const i = this.data.groups.findIndex((v) => v.ids.includes(u.id))
-          return `<label class="unitassign"><span><b>${u.name}</b> ${names[u.role]} · ${u.n}</span><select aria-label="${u.name}所属编组" data-unit="${u.id}" style="color:${teams[i]?.color || 'white'}">${teams.map((t, k) => `<option value="${k}" ${k === i ? 'selected' : ''}>${t.name}组</option>`).join('')}</select></label>`
+          return `<label class="unitassign ${this.selection.has(u.id) ? 'picked' : ''}"><span><b>${u.name}</b> ${names[u.role]}${onFoot(u) ? ' · ' + u.n + '人' : ''}</span><select aria-label="${u.name}所属编组" data-unit="${u.id}" style="color:${teams[i]?.color || 'white'}">${teams.map((t, k) => `<option value="${k}" ${k === i ? 'selected' : ''}>${t.name}组</option>`).join('')}</select></label>`
         })
         .join('')}${bt('default', '重置全队编组及计划')}`
     } else {
@@ -247,34 +294,78 @@ export class Planner {
     ${g.mission === 'take' ? field('auto', '夺取后', g.auto, { true: '继续夺点', false: '留守目标' }) : ''}</div>
     <div class="psection">途经点　${g.route.length} / 8 <small id="plength"></small></div>
     <div class="pnodes">${g.route.map((p, i) => bt('remove/' + i, i + 1 + ' ' + icon('close', 12), false, 'title="移除 ' + xy(p) + '"')).join('') || '<p>直接前往目标，沿途自主避障。</p>'}</div>
-    <div class="psection">${g.name}组成员 <small>${active.length} 个单位</small></div>
-    <div class="pcrew">${active.map((u) => '<span>' + u.name + ' · ' + names[u.role] + '</span>').join('') || '<p>暂无成员，请在「调整编组」中分配。</p>'}</div>
+    <div class="psection">${g.name}组成员 <small>${summary(active)}</small></div>
+    <div class="pcrew">${active.map((u) => '<span>' + u.name + ' · ' + names[u.role] + (onFoot(u) ? ' ' + u.n + '人' : '') + '</span>').join('') || '<p>暂无成员，请在「调整编组」中分配。</p>'}</div>
     <p>医疗、工程与补给车按需前出，预备队按授权投入。</p>
     ${bt('restore', icon('reset', 14) + '撤销本次全部修改')}`
     }
     edit.scrollTop = scroll
     const modes = {
+      box: '框选',
       ...(this.deploy ? { start: '集结点' } : {}),
       route: '画路线',
       goal: '指定目标',
       pan: '平移',
     }
+    const reset = selecting
+      ? bt('unselect', '取消选择', false, this.selection.size ? '' : 'disabled')
+      : bt('clear', '清空路线', false, g.route.length ? '' : 'disabled')
     $('#pbar').innerHTML = `<div>${Object.entries(modes)
-      .map(([k, t]) => bt('mode/' + k, t, this.mode === k))
-      .join(
-        '',
-      )}</div><div>${bt('undo', '撤销', false, this.undo.length ? '' : 'disabled')}${bt('clear', '清空路线', false, g.route.length ? '' : 'disabled')}</div>`
-    $('#pcap').innerHTML =
-      `<b>${g.name}组</b><span>${{ route: '点据点选目标，点空地或划线设路线', goal: '点击任意位置或据点，指定最终目标', start: '在西侧蓝色区域选择集结位置', pan: '拖动平移，双指或滚轮缩放' }[this.mode]}</span><small>164 × 110 m</small>`
+      .map(([k, t]) => bt('mode/' + k, t, this.mode === k, 'aria-pressed="' + (this.mode === k) + '"'))
+      .join('')}</div><div>${bt('undo', '撤销', false, this.undo.length ? '' : 'disabled')}${reset}</div>`
+    const caption = $('#pcap')
+    if (selecting) {
+      const picked = units.filter((u) => this.selection.has(u.id))
+      caption.innerHTML = `<b id="pselected" aria-live="polite">${picked.length ? '已选 ' + summary(picked) : '拖动框选，点按增减'}</b><span>${picked.map((u) => u.name).join('、') || '选择目标组后确认编入'}</span>${bt('assign', '编入' + g.name + '组', false, picked.length ? '' : 'disabled')}`
+    } else {
+      caption.innerHTML = `<b>${g.name}组 · ${strength(active)} 人</b><span>${{ route: '点据点选目标，点空地或划线设路线', goal: '点击任意位置或据点，指定最终目标', start: '在西侧蓝色区域选择集结位置', pan: '拖动平移，双指或滚轮缩放' }[this.mode]}</span><small>164 × 110 m</small>`
+    }
+    this.canvas.setAttribute(
+      'aria-label',
+      selecting ? '拖动框选己方单位，点按可增减选择' : '作战地图，点击添加途经点，拖动节点调整路线',
+    )
     this.geometry()
     if (this.width) this.draw()
+  }
+  // Only the plotted, friendly centers participate. Project from the current
+  // deployment preview so moving a group or zooming never changes hit semantics.
+  pick(a, b, moved, add = false) {
+    const ids = add || !moved ? new Set(this.selection) : new Set()
+    let nearest,
+      range = 15
+    for (const path of this.paths)
+      for (const unit of path.pts) {
+        const p = this.screen(unit)
+        if (moved) {
+          if (
+            p.x >= Math.min(a.x, b.x) &&
+            p.x <= Math.max(a.x, b.x) &&
+            p.y >= Math.min(a.y, b.y) &&
+            p.y <= Math.max(a.y, b.y)
+          )
+            ids.add(unit.id)
+        } else {
+          const d = Math.hypot(p.x - a.x, p.y - a.y)
+          if (d < range) {
+            nearest = unit.id
+            range = d
+          }
+        }
+      }
+    if (!moved) {
+      if (nearest != null) {
+        if (ids.has(nearest)) ids.delete(nearest)
+        else ids.add(nearest)
+      } else ids.clear()
+    }
+    return ids
   }
   geometry() {
     const s = this.s
     const pos = this.deploy ? s.preview(this.data) : s.units
     this.paths = this.data.groups.map((g, i) => {
       const pts = pos.filter((u) => g.ids.includes(u.id) && s.units.some((t) => t.id === u.id && live(t)))
-      if (!pts.length) return { pts, line: [] }
+      if (!pts.length || this.mode === 'box') return { pts, line: [] }
       const center = pts.reduce((a, u) => ({ x: a.x + u.x / pts.length, z: a.z + u.z / pts.length }), {
         x: 0,
         z: 0,
@@ -425,7 +516,7 @@ export class Planner {
     }
     for (const i of [0, 1, 2, 3].sort((a, b) => +(a === this.index) - +(b === this.index))) {
       const { pts, line: path, start } = this.paths[i]
-      if (!pts.length) continue
+      if (!pts.length || this.mode === 'box') continue
       const col = teams[i].color,
         active = i === this.index,
         g = this.data.groups[i]
@@ -469,6 +560,27 @@ export class Planner {
       c.restore()
       text(o, o.code, focus ? '#181e1e' : col, 0, 13, false)
       if (!small || this.zoom > 1.4) text(o, o.name + (this.deploy ? '' : ' ' + pct(o.progress)), col, 24, 12)
+    }
+    if (this.mode === 'box') {
+      const chosen = this.box?.ids || this.selection
+      if (this.box) {
+        const { a, b } = this.box
+        c.save()
+        c.fillStyle = '#73d6ff26'
+        c.strokeStyle = '#d7f5ff'
+        c.lineWidth = 1.6
+        c.fillRect(a.x, a.y, b.x - a.x, b.y - a.y)
+        c.setLineDash([5, 3])
+        c.strokeRect(a.x, a.y, b.x - a.x, b.y - a.y)
+        c.restore()
+      }
+      for (const [i, path] of this.paths.entries())
+        for (const u of path.pts) {
+          const selected = chosen.has(u.id)
+          if (selected) dot(u, 8, '#092127', '#ffffff', 1.8)
+          dot(u, selected ? 5 : 4.6, teams[i].color, '#09171c', 1.3)
+        }
+      return
     }
     if (!this.s.objectives.some((o) => dist(o, current.goal) < 1)) {
       dot(current.goal, 9, '#17262b', color, 2)
@@ -514,21 +626,18 @@ export class Planner {
         p = this.world(q)
       touches.set(e.pointerId, q)
       if (touches.size >= 2) {
-        if (drag?.saved) {
-          this.restore()
-          this.refresh()
-        }
+        if (drag?.saved) this.restore()
         zoom = pinch()
-        drag = this.stroke = null
-        this.draw()
+        drag = this.stroke = this.box = null
+        this.refresh()
         return
       }
       const ix = this.g.route.findIndex((a) => dist(a, p) * this.f < 15)
       let op = this.mode
-      if (e.button === 2 || e.shiftKey) op = 'pan'
+      if (e.button === 2 || (e.shiftKey && op !== 'box')) op = 'pan'
       else if (op === 'route' && ix >= 0) op = 'edit'
       else if (op === 'route' && dist(this.g.goal, p) * this.f < 15) op = 'goal'
-      drag = { op, ix, q, p, last: q, move: false }
+      drag = { op, ix, q, p, last: q, move: false, add: e.shiftKey || e.ctrlKey || e.metaKey }
     }
     el.onpointermove = (e) => {
       if (!touches.has(e.pointerId)) return
@@ -546,7 +655,12 @@ export class Planner {
       if (!drag) return
       if (!drag.move && Math.hypot(drag.q.x - q.x, drag.q.y - q.y) < 5) return
       drag.move = true
-      if (drag.op === 'pan') {
+      if (drag.op === 'box') {
+        const ids = this.pick(drag.q, q, true, drag.add)
+        this.box = { a: drag.q, b: q, ids }
+        $('#pselected').textContent = '框内 ' + summary(this.s.units.filter((u) => ids.has(u.id)))
+        this.draw()
+      } else if (drag.op === 'pan') {
         this.dx += q.x - drag.last.x
         this.dy += q.y - drag.last.y
         this.draw()
@@ -569,12 +683,18 @@ export class Planner {
     el.onpointercancel = (e) => {
       touches.delete(e.pointerId)
       if (drag?.saved) this.restore()
-      drag = this.stroke = null
+      drag = this.stroke = this.box = null
       this.refresh()
     }
     el.onpointerup = (e) => {
       touches.delete(e.pointerId)
       if (!drag || touches.size) return
+      if (drag.op === 'box') {
+        this.selection = this.pick(drag.q, screen(e), drag.move, drag.add)
+        this.box = drag = null
+        this.refresh()
+        return
+      }
       const p = this.world(screen(e)),
         { op, move } = drag,
         stroke = this.stroke

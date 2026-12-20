@@ -23,6 +23,7 @@ export const paths = {
   fog: 'M3 6h10q6 0 6 4H2M5 14h17M2 18h14',
   flag: 'M5 22V3q4-2 8 0t7 0v11q-4 2-7 0t-8 0',
   signal: 'M4 20v-4m5 4v-8m5 8V8m5 12V4',
+  pulse: 'M2 12h5l3-8 4 16 3-8h5',
   logs: 'M3 5h2m3 0h13M3 12h2m3 0h13M3 19h2m3 0h13',
   radio: 'm9 21 3-12 3 12m-6-5h6M8 5q-5 4 0 8M16 5q5 4 0 8M5 2q-8 7 0 14M19 2q8 7 0 14',
   fire: 'm4 18 9-13 2 3 6-5-5 10-2-1-7 9M3 21l8-1',

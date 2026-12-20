@@ -13,7 +13,7 @@ const {
   target: 'es2020',
   write: false,
 })
-const css = [read('src/game.css'), read('src/mobile.css'), read('src/planner.css')]
+const css = [read('src/game.css'), read('src/mobile.css'), read('src/planner.css'), read('src/actions.css')]
   .join('\n')
   .replace('TITLE_FONT', 'data:font/woff;base64,' + b64('assets/title.woff'))
   .replace('COVER_IMAGE', 'data:image/webp;base64,' + b64('assets/cover.webp'))

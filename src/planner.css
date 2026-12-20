@@ -690,3 +690,155 @@
     width: max-content;
   }
 }
+
+/* Box-selection toolbar and headcounts on the tactical map. */
+#planner button {
+  touch-action: manipulation;
+}
+#pcount {
+  display: none;
+  color: var(--ice);
+  font-size: 12px;
+  font-weight: 500;
+}
+#groups button b {
+  white-space: nowrap;
+  font-family: inherit;
+  font-size: 12px;
+}
+#planner .unitassign.picked {
+  color: var(--white);
+  border-left: 3px solid var(--ice);
+  padding-left: 6px;
+  background: #76d5ff14;
+}
+#planner .unitassign.picked b {
+  color: var(--ice);
+}
+#planner #pcap {
+  min-height: 44px;
+}
+#pselected {
+  white-space: nowrap;
+}
+#planner.picking #pcap span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+#planner [data-tool='assign'] {
+  margin-left: auto;
+  color: var(--ink);
+  background: var(--team);
+  font-size: 13px;
+  font-weight: bold;
+  padding: 5px 14px;
+}
+#planner [data-tool='assign']:hover:enabled {
+  color: var(--ink);
+  background: #e2f4fa;
+}
+#planner [data-tool='mode/box']:not(.on) {
+  color: var(--ice);
+  border-color: #6cb6cd78;
+}
+@media (max-width: 1100px), (max-height: 620px) {
+  #planner #pcap {
+    min-height: 39px;
+  }
+  #planner.picking #pcap span {
+    display: none;
+  }
+  #planner #pbar button {
+    padding-inline: 6px;
+  }
+}
+@media (max-height: 600px) and (orientation: landscape),
+  (max-width: 700px) and (orientation: portrait),
+  (max-aspect-ratio: 4/5) {
+  #pcount {
+    display: inline;
+  }
+  #groups button b {
+    font-size: 11px;
+  }
+  #planner #pcap {
+    min-height: 22px;
+  }
+  #planner.picking #pcap {
+    min-height: 34px;
+  }
+  #planner [data-tool='assign'] {
+    min-height: 31px;
+    font-size: 12px;
+    padding: 3px 11px;
+  }
+  #planner [data-tool='mode/box'] {
+    font-weight: bold;
+  }
+}
+@media (max-height: 600px) and (orientation: landscape) {
+  #groups button {
+    gap: 0;
+    flex-direction: column;
+    line-height: 1.26;
+    padding: 3px;
+  }
+  #planner #pbar button {
+    padding-inline: 5px;
+  }
+  #planner header > div {
+    gap: 9px;
+  }
+  #planner header #pcount {
+    color: var(--ice);
+  }
+}
+@media (max-width: 385px) {
+  #groups button {
+    justify-content: space-between;
+    padding: 5px;
+    font-size: 12px;
+    gap: 2px;
+  }
+  #groups button i {
+    display: none;
+  }
+  #planner #pcount {
+    font-size: 11px;
+  }
+}
+@media (max-width: 448px), (max-width: 660px) and (orientation: landscape) {
+  #planner #pbar {
+    display: flex;
+    gap: 3px;
+  }
+  #planner #pbar > div {
+    display: flex;
+    gap: 2px;
+    flex-grow: 2;
+  }
+  #planner #pbar > div:last-child {
+    flex-grow: 1;
+  }
+  #planner #pbar button {
+    font-size: 11px;
+    padding-inline: 1px;
+    flex: auto;
+  }
+  #planner #pcap {
+    font-size: 11px;
+  }
+}
+@media (max-width: 360px) {
+  #planner #pbar button {
+    font-size: 10px;
+  }
+  #planner header > div {
+    gap: 2px;
+  }
+  #planner #pcap {
+    gap: 4px;
+    font-size: 10px;
+  }
+}

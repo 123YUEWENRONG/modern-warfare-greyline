@@ -10,6 +10,7 @@ const X = 82,
   tileRows = Math.ceil(H / 8)
 const clamp = (n, a, b) => Math.max(a, Math.min(n, b))
 const sq = (n) => n * n
+const receiving = (u) => Math.min(u.link ?? 1, u.radioQuality ?? 1) >= navigation.deconfliction.link
 const cell = (x, z) => clamp(Math.round(x) + X, 0, W - 1) + W * clamp(Math.round(z) + Z, 0, H - 1)
 const px = (i) => (i % W) - X,
   pz = (i) => Math.floor(i / W) - Z
@@ -136,6 +137,7 @@ export class Nav {
     this.surface = new Uint8Array(N)
     this.obscured = field()
     this.heat = [field(), field()]
+    this.evidence = [field(), field()]
     this.traffic = [field(), field()]
     this.sectors = [[], []]
     this.route = new WeakMap()
@@ -174,6 +176,24 @@ export class Nav {
         traffic = this.traffic[side]
       traffic.fill(0)
       threat.fill(0)
+      // Only assessed, transmitted locations influence routes. A collection
+      // of uncertain clues cannot stack up to a confirmed contact. Friendly
+      // work-site closures are a separate navigation constraint.
+      const evidence = this.evidence[side]
+      evidence.fill(0)
+      for (const c of s.clues?.[side] || []) {
+        if (c.reject || c.confidence < 0.19 || !Number.isFinite(c.x + c.z + c.confidence)) continue
+        const weight = Math.min(0.2, 0.25 * c.confidence)
+        disc(c, clamp((c.error || 3) + 3, 4, 11), (i, d) => {
+          evidence[i] = Math.max(evidence[i], weight * (1 - d))
+        })
+      }
+      for (const c of s.closedSites?.[side] || []) {
+        if (c.end > t)
+          disc(c, 4.6, (i, d) => {
+            evidence[i] = Math.max(evidence[i], 9 * (1 - d))
+          })
+      }
       for (const u of s.units || []) {
         if (u.side !== side || !u.n || u.disabled) continue
         disc(u, vehicle(u) ? 4.2 : 2.9, (i, d) => {
@@ -353,6 +373,7 @@ export class Nav {
       best
     const occ = this.traffic[u.side] || this.traffic[0],
       heat = this.heat[u.side] || this.heat[0]
+    const evidence = receiving(u) ? this.evidence[u.side ?? 0] : null
     const span = Math.max(1, range)
     disc(goal, span, (i, t) => {
       if (this.clearance[i] < r) return
@@ -365,7 +386,7 @@ export class Nav {
         this.cover(p, threat) * (stopping ? 1.7 : 1) +
         (exposed ? (stopping ? -0.27 : 0.1) : 0) -
         0.12 * occ[i] -
-        0.16 * heat[i] -
+        0.16 * Math.max(heat[i], evidence?.[i] || 0) -
         0.34 * Math.sqrt(t) -
         0.035 * walk -
         (clear ? 0 : 0.55)
@@ -380,7 +401,7 @@ export class Nav {
     const i = cell(x, z)
     if (this.clearance[i] <= 0.33) return 1
     const open = 1 - this.shelter[i]
-    const risk = this.heat[side][i] * (1 - 0.8 * this.obscured[i])
+    const risk = Math.max(this.heat[side][i] * (1 - 0.8 * this.obscured[i]), this.evidence[side][i])
     return clamp(
       0.07 + open * 0.23 + risk * 0.54 + 0.09 * this.traffic[side][i] + (this.surface[i] === 2 ? 0.13 : 0),
       0,
@@ -431,6 +452,7 @@ export class Nav {
       ? navigation.terrain.armor
       : navigation.terrain.foot.map((c, i) => c + navigation.encumbrance[i] * load)
     const heat = this.heat[side],
+      evidence = receiving(u) ? this.evidence[side] : null,
       traffic = this.traffic[side]
     const { open, g, parent, clearance } = this
     const inset = r + margin(r)
@@ -458,7 +480,7 @@ export class Nav {
         if (open.pos[j] === -2 || clearance[j] <= inset) continue
         if (k >= 4 && (clearance[i + dx[k]] <= inset || clearance[j - dx[k]] <= inset)) continue
         const openSky = 1 - this.shelter[j]
-        const risk = heat[j] * (0.23 + 0.77 * awareness)
+        const risk = Math.max(heat[j], evidence?.[j] || 0) * (0.23 + 0.77 * awareness)
         const narrow = armor ? Math.max(0, r + 1.25 - clearance[j]) * 0.32 : 0
         const exposure = (armor ? 0.09 : 0.31) * openSky + risk * (0.72 + openSky * 1.45)
         const soft = exposure * caution * (1 - navigation.visibility.obscuration * this.obscured[j])
@@ -499,6 +521,7 @@ export class Nav {
       r = radius(u)
     const v = vehicle(u)
     const old = this.route.get(u)
+    const cordons = receiving(u) ? this.sim.closedSites?.[u.side]?.length || 0 : 0
     const mode =
       (this.sim.groupFor?.(u)?.style || this.sim.orders?.[u.side]?.style || 'auto') +
       (u.link < 0.48 ? '?' : '') +
@@ -506,6 +529,7 @@ export class Nav {
     let reason = ''
     if (!old) reason = '初始路线'
     else if (r !== old.r) reason = '通行宽度变化'
+    else if (cordons !== old.cordons) reason = '排险封锁通报变化'
     else if (old.revision !== this.revision) reason = '地形或残骸变化'
     else if (dist2(goal, old.goal) > 2.25) reason = '目标调整'
     else if (mode !== old.mode) reason = '通信或行动姿态变化'
@@ -534,6 +558,7 @@ export class Nav {
       const failed = !u.path.length || dist2(end, this.free(goal, r + 0.02)) > 0.16
       this.route.set(u, {
         revision: this.revision,
+        cordons,
         goal: { x: goal.x, z: goal.z },
         end,
         failed,
@@ -590,6 +615,17 @@ export class Nav {
       const gain = stride / Math.hypot(1, bias)
       const q = { x: u.x + gain * (sx - sz * bias), z: u.z + gain * (sz + sx * bias) }
       if (this.clear(u, q, r) && this.clear(q, p, r)) next = q
+    }
+    // A cordon is known only to the team that reported it. Units inside can
+    // always move out. Reject shortcuts across the centre of a closed site.
+    if (cordons) {
+      for (const c of this.sim.closedSites[u.side]) {
+        if (c.end <= t || dist2(c, next) >= sq(2.8) || dist2(c, next) >= dist2(c, u)) continue
+        u.replan = '排险作业点封锁 · 等待绕行'
+        const route = this.route.get(u)
+        if (route) route.next = Math.min(route.next, t + 0.8)
+        return false
+      }
     }
     // Fire coordination uses the announced aim, never the random impact or
     // the opposing team's orders. An isolated formation may miss the warning.

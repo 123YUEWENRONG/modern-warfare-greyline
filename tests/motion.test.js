@@ -1,8 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import * as T from 'three'
+import { plot } from '../src/plot.js'
+import { Sound } from '../src/audio.js'
+import { cards } from '../src/atoms.js'
 import { poseSquad } from '../src/motion.js'
 import { buildModels } from '../src/models.js'
+import { World } from '../src/world.js'
 
 const group = (more = {}) => ({ id: 3, side: 0, n: 4, x: 0, z: 0, yaw: 0, role: 'rifle', ...more })
 const dist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z)
@@ -177,4 +181,188 @@ test('A casualty descends from the lost position and disappears under fog', () =
   models.sync(s, 0, () => false)
   assert.equal(height(), 0)
   models.dispose()
+})
+
+test('Action poses have finite transforms, interruptible grips and independent covering partners', () => {
+  const scene = new T.Scene()
+  const models = buildModels(scene, 0)
+  const units = Object.keys(cards).map((id, i) =>
+    group({
+      id: i + 1,
+      role: ['setup', 'camo', 'relocate'].includes(id) ? 'hq' : id === 'barrel' ? 'mg' : 'rifle',
+      n: 3,
+      x: i,
+      moving: !!cards[id].speed,
+      action: { id, progress: 0.5 },
+      carry: ['drag', 'rope', 'back', 'shoulder', 'stretcher'].includes(id) ? id : null,
+    }),
+  )
+  const s = { t: 0, units, casualties: [] }
+  models.sync(s, 0.1)
+  const visible = scene.children[0].children.filter((m) => m.count)
+  for (const b of visible) assert.ok(b.instanceMatrix.array.every(Number.isFinite), b.name)
+  for (const k of ['mag', 'probe', 'barrel', 'canister', 'net'])
+    assert.ok(
+      visible.some((m) => m.name === k),
+      k,
+    )
+  const u = units.find((u) => u.action.id === 'reload'),
+    cache = new Map()
+  const [a, b] = walk(s, u, cache)
+  assert.ok(a.grip > 0.9 && !a.shoot && !b.grip && b.aim > 0.8)
+  u.action = { id: 'duck' }
+  for (let i = 0; i < 20; i++) walk(s, u, cache)
+  assert.equal(a.motionId, null)
+  assert.ok(a.duck > 0.8)
+  models.dispose()
+})
+
+test('Far zoom shows only friendly equipment states and reported clues', () => {
+  const text = []
+  const ctx = new Proxy(
+    { fillText: (t) => text.push(t), measureText: (t) => ({ width: t.length * 9 }) },
+    { get: (o, k) => o[k] ?? (() => {}) },
+  )
+  const a = group({ x: 120, z: 216, action: { id: 'reload' }, load: 0.88 })
+  const e = group({ id: 4, side: 1, x: 230, z: 152, action: { id: 'disarm' }, jammed: true })
+  const clues = [[{ kind: 'rut', x: 407, z: 218, error: 5, confidence: 0.54 }], []]
+  const s = {
+    t: 5,
+    units: [a, e],
+    objectives: [],
+    clues,
+    get traces() {
+      throw Error('Ground truth leaked')
+    },
+  }
+  const world = {
+    w: 720,
+    h: 360,
+    zoom: 112,
+    ppm: 4,
+    near: [a],
+    visible: () => true,
+    known: [],
+    angle: 0,
+    project: (p) => ({ x: p.x, y: p.z }),
+  }
+  const b = { ctx, s, world, pending: {}, layer: 'actions' }
+  plot(b)
+  assert.ok(text.includes('重') && text.includes('换') && text.some((t) => t.includes('泥泞车辙 54%')))
+  assert.ok(!text.includes('排') && !text.includes('卡'))
+  text.length = 0
+  b.layer = 'base'
+  plot(b)
+  assert.ok(!text.some((t) => t.includes('车辙')) && text.includes('换'))
+  text.length = 0
+  a.jammed = true
+  a.action = { id: 'melee', progress: 0.45 }
+  plot(b)
+  assert.ok(text.includes('搏') && !text.includes('卡'))
+})
+
+test('Melee pivots the stock forward between the lead files, keeping both hands attached and partners covering', () => {
+  const scene = new T.Scene()
+  const models = buildModels(scene, 0)
+  const units = [0, 1].map((side) =>
+    group({
+      id: side + 1,
+      n: 2,
+      side,
+      z: 2.1 * side,
+      yaw: Math.PI * side,
+      action: { id: 'melee', targetId: 2 - side, progress: 0, duration: 0.82 },
+      lastShot: 0,
+      firing: true,
+    }),
+  )
+  const s = { t: 0, units, casualties: [] }
+  const cache = new Map()
+  const local = (mesh, i, x = 0, y = 0, z = 0) => {
+    const m = new T.Matrix4()
+    scene.children[0].children.find((v) => v.name === mesh).getMatrixAt(i, m)
+    return new T.Vector3(x, y, z).applyMatrix4(m)
+  }
+  let windup
+  for (let step = 0; step <= 20; step++) {
+    const dt = 0.82 / 20
+    s.t = step * dt
+    for (const u of units) u.action.progress = step / 20
+    const before = structuredClone(s)
+    models.sync(s, dt)
+    const [lead, guard] = poseSquad(cache, s, units[0], dt, units[1])
+    assert.ok(lead.motionId === 'melee' && !lead.shoot && !guard.shoot && !guard.grip && guard.aim >= 0.8)
+    for (const [i, sign] of [
+      [0, -1],
+      [1, 1],
+    ]) {
+      const hand = local('hand', i)
+      const grip = local('riflerifle', 0, 0, -0.036, sign === 1 ? -0.111 : 0.194)
+      assert.ok(hand.distanceTo(grip) < 0.001 && hand.distanceTo(local('upper0', i)) < 0.62)
+    }
+    const stock = local('riflerifle', 0, 0, 0, -0.423)
+    if (step === 7) windup = stock
+    if (step === 20) {
+      assert.ok(stock.z - windup.z > 0.8 && stock.x - windup.x < -0.4)
+      assert.ok(stock.distanceTo(local('body1rifle', 0, 0, 0.43, 0.135)) < 0.34)
+    }
+    assert.deepEqual(s, before)
+  }
+  units[0].action = null
+  for (let i = 0; i < 20; i++) walk(s, units[0], cache)
+  assert.equal(cache.get(1).members[0].motionId, null)
+  models.dispose()
+})
+
+test('Melee only plays a nearby visible hit or miss, with no weapon flash', () => {
+  const sounds = []
+  const player = new Sound()
+  player.ctx = { currentTime: 0 }
+  player.mode = 'battle'
+  player._play = (clip) => sounds.push(clip)
+  const fx = { type: 'melee', x: 0, z: 0, tx: 1, tz: 0, side: 1, fromId: 1, hit: true }
+  const w = {
+    s: { units: [{ id: 1, side: 1 }] },
+    sound: player,
+    w: 240,
+    fog: true,
+    focus: { x: 0, z: 0 },
+    project: () => ({ x: 125 }),
+    visibleCue: () => false,
+    inSight: () => true,
+    puff: () => sounds.push('dust'),
+  }
+  World.prototype.fx.call(w, fx)
+  player.event(fx, 0, 50)
+  assert.deepEqual(sounds, [])
+  w.visibleCue = () => true
+  World.prototype.fx.call(w, fx)
+  assert.deepEqual(sounds, ['stock', 'dust'])
+  player.ctx.currentTime++
+  World.prototype.fx.call(w, { ...fx, hit: false })
+  assert.deepEqual(sounds, ['stock', 'dust', 'swing'])
+})
+
+test('Equipment audio is local, friendly, rate limited and distinct from fire cadence', () => {
+  const sounds = []
+  const player = new Sound()
+  player.ctx = { currentTime: 0 }
+  player.mode = 'battle'
+  player._play = (clip) => sounds.push(clip)
+  player.event({ type: 'act', action: 'reload', side: 1 })
+  player.event({ type: 'act', action: 'reload', side: 0 }, 0, 70)
+  assert.equal(sounds.length, 0)
+  player.event({ type: 'act', action: 'reload', side: 0 })
+  player.event({ type: 'act', action: 'jam', side: 0 })
+  assert.deepEqual(sounds, ['clip'])
+  for (const [burst, n] of [
+    ['single', 1],
+    ['short', 3],
+    ['long', 5],
+  ]) {
+    player.ctx.currentTime++
+    sounds.length = 0
+    player.event({ type: 'shot', burst })
+    assert.equal(sounds.length, n)
+  }
 })

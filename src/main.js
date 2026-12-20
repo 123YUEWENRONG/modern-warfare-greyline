@@ -1,3 +1,5 @@
+import { landscape, rotateButton } from './landscape.js'
+import { openInspector, actionSummary, updateReportActivity, climatePicker } from './actionsUI.js'
 import { Battle } from './battle.js'
 import { Sound } from './audio.js'
 import { makeMap } from './map.js'
@@ -24,14 +26,14 @@ const game = $('#game'),
   modal = $('#modal')
 function read(key, def) {
   try {
-    return JSON.parse(localStorage.getItem((key === 'settings' ? 'gl1.' : 'gl2.') + key)) ?? def
+    return JSON.parse(localStorage.getItem((key === 'settings' ? 'gl1.' : 'gl2.1.') + key)) ?? def
   } catch {
     return def
   }
 }
 function write(key, val) {
   try {
-    localStorage.setItem((key === 'settings' ? 'gl1.' : 'gl2.') + key, JSON.stringify(val))
+    localStorage.setItem((key === 'settings' ? 'gl1.' : 'gl2.1.') + key, JSON.stringify(val))
     return true
   } catch {
     return false
@@ -62,6 +64,7 @@ const table = (log) =>
 const homeStrip = () =>
   '<div class="tools">' +
   ib('volume', app.opt.volume ? 'sound' : 'mute', '切换声音') +
+  rotateButton() +
   ib('fullscreen', 'expand', '切换全屏') +
   '</div>'
 const dl =
@@ -152,7 +155,7 @@ const app = {
     ${btn('options', icon('settings') + '游戏设置', 'menulink')}
    </div>
   </div>
-  <footer class="splashfoot"><span><i class="light"></i> 单人战役　<span class="muted">/　战术即时战略</span></span>${dl}<span class="mono version">GL–01　 /　 V 2.0</span></footer></main>`
+  <footer class="splashfoot"><span><i class="light"></i> 单人战役　<span class="muted">/　战术即时战略</span></span>${dl}<span class="mono version">GL–01　 /　 V 2.1</span></footer></main>`
   },
   restart() {
     let seed = this.save ? Math.floor(Math.random() * 85000) + 1000 : 337
@@ -184,6 +187,7 @@ const app = {
       st = theaters[c.theater],
       old = this.c.doctrine
     c.sequence ??= 'ABC'
+    c.climate ??= 'mixed'
     const shop = this.briefTab === 'shop',
       fee = Number(!!k && old !== c.doctrine),
       budget = c.points - fee
@@ -200,7 +204,7 @@ const app = {
    <section class="mapboard"><div class="briefhead">${caption('自由作战　 /　 164 × 110 m')}<h2>${st.name}</h2></div>
    <p>${st.hint}</p>
    <canvas class="chart" id="briefChart"></canvas>
-   <div class="maplegend"><label class="sequence">夺点顺序<select id="sequence" aria-label="自动夺点顺序">${['ABC', 'ACB', 'BAC', 'BCA', 'CAB', 'CBA'].map((seq) => '<option value="' + seq + '" ' + (seq === c.sequence ? 'selected' : '') + '>' + [...seq].join(' → ') + '</option>').join('')}</select></label><span>${icon('clock', 15)} 07:00</span></div>
+   <div class="maplegend"><label class="sequence">夺点顺序<select id="sequence" aria-label="自动夺点顺序">${['ABC', 'ACB', 'BAC', 'BCA', 'CAB', 'CBA'].map((seq) => '<option value="' + seq + '" ' + (seq === c.sequence ? 'selected' : '') + '>' + [...seq].join(' → ') + '</option>').join('')}</select></label>${climatePicker(c.climate)}<span>${icon('clock', 15)} 07:00</span></div>
    <p class="note">点击地图选首攻点，部署时可分兵。占领三处据点，或占住一处并消灭敌方战斗分队。</p></section>
    <section class="prep">
     <div class="pair"><h3>战前准备</h3><span class="amber">整备点　<b>${budget}</b></span></div>
@@ -255,7 +259,7 @@ const app = {
      ${inventory(c)}
    </section>
   </div>
-  <footer class="briefbottom"><span class="muted mono">SEED　${c.seed}　 /　${k ? '第 ' + (k + 1) + ' 场' : '晨雾'}</span><span class="muted">可在战术图上编组、绘制路线与设置出发时间</span>${btn('deploy', '直接进入', 'ghost')}${btn('planStart', icon('map', 18) + '推演部署' + icon('next', 18), 'primary')}</footer></section></main>`
+  <footer class="briefbottom"><span class="muted mono">SEED　${c.seed}　 /　${'第 ' + (k + 1) + ' 场'}</span><span class="muted">可在战术图上编组、绘制路线与设置出发时间</span>${btn('deploy', '直接进入', 'ghost')}${btn('planStart', icon('map', 18) + '推演部署' + icon('next', 18), 'primary')}</footer></section></main>`
     this.mapData = { map: makeMap(0, c.theater), stage: 0, theater: c.theater, sequence: c.sequence }
     const drawBrief = () => chart($('#briefChart'), 'brief', this.mapData)
     drawBrief()
@@ -264,6 +268,9 @@ const app = {
       this.mapData.sequence = value
       $('#sequence').value = value
       drawBrief()
+    }
+    $('#climate').onchange = (e) => {
+      c.climate = e.target.value
     }
     $('#sequence').onchange = (e) => setSeq(e.target.value)
     $('#briefChart').onclick = (e) => {
@@ -316,7 +323,13 @@ const app = {
     $('#toast').classList.remove('visible')
     this.sound.scene('report')
     this.sound.ui(s.result.win ? 'win' : 'lose')
-    this.reportData = { history: b.history, trails: b.trails, until: s.t, selected: null }
+    this.reportData = {
+      events: s.events || [],
+      history: b.history,
+      trails: b.trails,
+      until: s.t,
+      selected: null,
+    }
     this.s = s
     this.foff = b.foff
     this.reportTab = 'main'
@@ -397,7 +410,7 @@ const app = {
     <canvas id="routeChart" class="chart"></canvas>
     <div class="row scrub">${ib('replay', 'play', '播放轨迹')}<input id="scrub" aria-label="回放时间" type="range" min="0" max="${s.t}" step="0.1" value="${this.reportData.until}"><time id="cursor"></time>
     <select id="trail" aria-label="编组路线"><option value="">全部路线</option>${this.reportData.trails
-      .filter((u) => u.path.length && !u.side)
+      .filter((u) => u.path.length)
       .map(
         (u) =>
           '<option ' +
@@ -405,6 +418,7 @@ const app = {
           ' value="' +
           u.id +
           '">' +
+          (u.side ? '敌 · ' : '') +
           u.name +
           '</option>',
       )
@@ -414,6 +428,7 @@ const app = {
     <div class="record"><div class="stats">${Object.entries(statsRow)
       .map(([k, n]) => '<div><b>' + n + '</b>' + k + '</div>')
       .join('')}</div>
+    ${actionSummary(s)}
     <p class="note">${enemy.length ? '对方动向　' + enemy.map((l) => clock(l.t) + ' ' + l.text).join('。') : '对方未发出反击或撤退指令。'}</p>
     <div class="tabs">${Object.entries({ main: '要点', fire: '火力', aid: '保障', all: '全部', enemy: '敌方' })
       .map(([k, t]) => btn('report/' + k, t, tab === k ? 'current' : ''))
@@ -438,6 +453,7 @@ const app = {
       '</b>　我 / 敌</span><span>通信　<b>' +
       pct(h.link) +
       '</b></span>'
+    updateReportActivity(r)
     $('#cursor').textContent = clock(r.until)
     $('#scrub').value = r.until
     setHTML($('[data-act="replay"]'), icon(this.replaying ? 'pause' : 'play'))
@@ -504,11 +520,14 @@ const app = {
     this.dialog(
       '指挥手册',
       `<div class="manual">
-    <h3>01　部署与编组</h3><p>点击简报地图上的据点设为首攻目标，也可直接调整夺点顺序。选「推演部署」打开战术图，在「调整编组」里把小队分给四个组。点选集结点，依次点图或拖动画线，再指定任务和目标。手机可双指缩放，战场中双指旋转。直接进入后按播放键，部队会自主行动。</p>
+    <h3>01　部署与编组</h3><p>点击简报地图上的据点设为首攻目标，也可直接调整夺点顺序。选「推演部署」打开战术图，在推演地图点「框选」，拖框选取己方小队，选组后点击「编入」。上方统计徒步人员，车辆和中继单列。点选集结点，依次点图或拖动画线，再指定任务和目标。手机可双指缩放，战场中双指旋转。直接进入后按播放键，部队会自主行动。</p>
     <h3>02　自由夺点</h3><p>据点同时开放，守军从开局就在场。在半径 9 米内保持战力优势，控制度升至 100% 即可占领。被反击时，控制度跌破 52% 即失守。占领三个据点，或至少控制一处并消灭对方前线战斗力量，即可胜利。各据点都可能被反夺，时限为 7 分钟。</p>
     <h3>03　临机改令</h3><p>随时按 P 暂停推演、调整路线。任务卡先选编组，再指定地域或任务。主界面顶部 A、B、C 可定位据点。指令需经通信链路确认。补给车自动向前线运送弹药与燃料，点「后勤」查看车组位置与送达次数。医疗、工程和拖救分队按授权自主支援。</p>
     <h3>04　战场视野</h3><p>「战争迷雾」将未知区域遮暗，隐藏未发现的敌军。「无雾层」移除遮罩，敌情仍受侦察限制。「全图观察」向玩家显示双方位置，战报会注明。三种显示均保留双方士兵自己的视野和情报限制。</p>
     <h3>05　存档与复盘</h3><p>「授权」可设间接火力审批。战后拖动时间轴查看双方轨迹。选择下一战场可带入剩余物资、人员与车况。每 8 秒和下令后自动保存，进度保存在当前浏览器。</p>
+    <h3>06　动作与协同</h3><p>点选己方单位检查动作进度、双手占用、射击限制和当前操典。绿标代表医疗，橙标代表装备与保障，红标提示受阻、过载或无人机威胁，蓝标代表掩护与机动。小地图切到「动作与痕迹」可看推断线索，虚线圈表示位置存在误差。</p>
+    <p>按 I 或在「通信」中打开「动作诊断」，时间暂时冻结。筛选受阻、协同、痕迹、反制与档位变化，点记录可追溯原因、结果和前后动作。战后点「动作复盘」能查看双方记录，选择「定位到战报」跳到事发时刻。</p>
+    <h3>07　贴身自卫与转移</h3><p>发现近敌时，徒步分队会打断等待或作业，优先开火。空弹、卡壳或来不及射击时，贴身可用枪托反击，标记为「搏」。挥击消耗体力，隔着障碍或对手躲开会落空。搬运伤员占用双手。补给车等到安全后交接。停火且未受击时，普通行进会逐步提速，压制、疲劳和负重会削弱提速。</p>
     <div class="keygrid">${Object.entries({
       移动: '拖动 / WASD',
       旋转: '右拖 / Q E',
@@ -520,6 +539,7 @@ const app = {
       选择地域: 'G',
       切换迷雾: 'F',
       通信记录: 'L',
+      动作诊断: 'I',
       隐藏界面: 'Tab',
       镜头复位: 'R',
       菜单: 'Esc',
@@ -537,7 +557,7 @@ const app = {
       `<div class="prefs"><label>总音量<input aria-label="总音量" type="range" value="${o.volume}" id="vol" min="0" max="1" step=".01"></label>
    <label>关键事件<select id="pace"><option value="none">保持速度</option><option value="slow">加速时降至正常</option><option value="pause">自动暂停</option></select></label>
    <label>画质 ${this.b ? '（下次载入生效）' : ''}<select id="quality"><option value="0">流畅</option><option value="1">标准</option><option value="2">精细</option></select></label></div>
-   <div class="actions">${ib('fullscreen', 'expand', '全屏')}${this.b ? btn('exit', '保存并返回主菜单', 'ghost') : ''}${btn('close', this.b ? '返回战场' : '完成', 'primary')}</div>`,
+   <div class="actions mobile-options">${rotateButton()}${ib('fullscreen', 'expand', '全屏')}${this.b ? btn('exit', '保存并返回主菜单', 'ghost') : ''}${btn('close', this.b ? '返回战场' : '完成', 'primary')}</div>`,
       'settings',
     )
     $('#pace').value = o.pace
@@ -568,6 +588,9 @@ const app = {
         this.sound.setVolume(this.opt.volume)
         write('settings', this.opt)
         $('.tools').outerHTML = homeStrip()
+        break
+      case 'landscape':
+        landscape(this)
         break
       case 'fullscreen':
         ;(document.fullscreenElement
@@ -623,6 +646,7 @@ const app = {
           theater: this.draft.theater,
           scale: this.draft.scale,
           sequence: this.draft.sequence,
+          climate: this.draft.climate,
         }
         this.draft.spent = []
         this.brief()
@@ -657,11 +681,15 @@ const app = {
         this.store()
         this.prepare()
         break
+      case 'inspect':
+        openInspector(this, p && +p)
+        break
       case 'logs': {
         const s = b.s
         this.dialog(
           '通信与指挥记录',
-          '<p>当前带宽 ' +
+          btn('inspect', icon('pulse') + '动作诊断' + icon('chevron', 14), 'ax-access') +
+            '<p>当前带宽 ' +
             s.band[0] +
             '/3　·　士气 ' +
             pct(s.command[0].morale) +
@@ -703,6 +731,7 @@ document.addEventListener('change', (e) => {
     app.b.layerMenu()
   }
   if (t.id === 'trail') {
+    app.reportData.focusEvent = null
     app.reportData.selected = v ? Number(v) : null
     app.track()
   }
@@ -733,6 +762,7 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.target.closest('input,select')) return
   if (app.b) app.b.key(e)
+  else if (e.code === 'KeyI' && app.mode === 'report') app.action('inspect')
   else if (e.code === 'Escape' && app.mode === 'brief') app.menu()
 })
 document.addEventListener('keyup', (e) => {

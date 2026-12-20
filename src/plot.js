@@ -1,3 +1,5 @@
+import { cards } from './atoms.js'
+import { traceNames } from './traces.js'
 import { clamp, dist, live } from './world.js'
 import { pct, names } from './ui.js'
 const blue = '#8fdbfb',
@@ -5,6 +7,45 @@ const blue = '#8fdbfb',
   white = '#f3f2df',
   gold = '#ffaf51',
   ink = '#0a151adc'
+// Small, stable badges are still legible when the soldiers themselves
+// collapse to a few pixels. Never expose enemy ammunition, hands or orders.
+const aid = new Set(['drag', 'rope', 'back', 'shoulder', 'stretcher', 'treat'])
+const service = new Set(['setup', 'camo', 'repair', 'tow', 'inspect', 'haul', 'relocate'])
+const handling = new Set(['reload', 'switchAmmo', 'jam', 'barrel', 'disarm', 'smoke'])
+function badge(u, s, detail) {
+  if (u.side !== 0 || !live(u)) return null
+  const id = u.action?.id || u.carry
+  const card = cards[id],
+    overloaded = u.load >= 0.78
+  const covering = ['cover', 'guard'].includes(u.drill?.mode) || u.task === 'overwatch'
+  const warning = u.droneWarningUntil > s.t
+  const progress = clamp(u.action?.progress || 0, 0, 1)
+  let glyph = card?.icon,
+    name = card?.name,
+    color = blue
+  if (id === 'melee') {
+    glyph = card?.icon || '搏'
+    name = card?.name || '枪托近战'
+    color = '#ff9064'
+  } else if (u.jammed) {
+    glyph = '卡'
+    name = id === 'jam' ? name : '卡壳待排'
+    color = red
+  } else if (aid.has(id)) color = '#91efb5'
+  else if (handling.has(id)) color = id === 'disarm' ? '#ffd65a' : gold
+  else if (service.has(id)) color = '#cdbaf6'
+  else if (warning) {
+    glyph = '避'
+    name = '低空告警'
+    color = red
+  } else if (covering || id === 'guard') {
+    glyph = '掩'
+    name = '掩护'
+    color = '#a0efff'
+  } else if (!detail && !['peek', 'bound', 'evade', 'rest'].includes(id)) glyph = null
+  if (!glyph && !overloaded) return null
+  return { glyph, name, color, overloaded, progress }
+}
 export function plot(b) {
   const { s, world: w, ctx: c } = b,
     W = w.w,
@@ -171,6 +212,47 @@ export function plot(b) {
     }
   }
   const booked = []
+  // Work with imperfect, aged, side-specific clues only. Suppress adjacent
+  // captions, but leave uncertainty rings at their true projected radius.
+  if (sheet === 'actions') {
+    const clues = (s.clues?.[0] || []).slice().sort((a, b) => b.confidence - a.confidence)
+    const placed = []
+    for (const clue of clues) {
+      if (clue.confidence < 0.13) continue
+      const q = pr(clue)
+      if (q.x < 0 || q.x > W || q.y < 46 || q.y > H) continue
+      const tint = clue.kind === 'noise' || clue.kind === 'radio' ? '#d8c3ff' : '#ffdb8a'
+      if (placed.some((v) => Math.abs(v.x - q.x) < (compact ? 70 : 106) && Math.abs(v.y - q.y) < 34)) continue
+      const error = clamp(clue.error || 3, 1, 14)
+      const y = q.y - 14
+      c.save()
+      c.globalAlpha = clamp(0.3 + clue.confidence, 0.44, 0.93)
+      disc(clue, error, tint, 1, tint + '0a', [3, 5])
+      line(
+        [
+          { x: q.x - 4, y: q.y },
+          { x: q.x + 4, y: q.y },
+        ],
+        tint,
+        1.25,
+      )
+      line(
+        [
+          { x: q.x, y: q.y - 4 },
+          { x: q.x, y: q.y + 4 },
+        ],
+        tint,
+        1.25,
+      )
+      const name = traceNames[clue.kind] || '痕迹'
+      label(q.x, y, '? ' + name + ' ' + pct(clue.confidence), tint, compact ? 10 : 11)
+      c.restore()
+      placed.push(q)
+      booked.push({ x: q.x, y, flag: compact ? 39 : 53 })
+      if (placed.length >= (compact ? 4 : 9)) break
+    }
+  }
+
   for (const obj of goals) {
     const progress = clamp(obj.progress || 0, 0, 1),
       col = obj.taken || progress >= 0.999 ? blue : gold
@@ -239,22 +321,43 @@ export function plot(b) {
     if (p.x < -20 || p.x > W + 20 || p.y < 35 || p.y > H + 45) return
     const hovered = u.id === b.hover
     const full = hovered || sel || w.zoom < 49,
-      scale = unitScale * (w.zoom > 95 ? 0.76 : 1)
+      detail = full || sheet === 'actions',
+      tag = badge(u, s, detail),
+      scale = Math.max(unitScale * (w.zoom > 95 ? 0.76 : 1), tag ? 0.86 : 0.69)
+    const extra = tag ? ((tag.glyph ? 19 : 0) + (tag.overloaded ? 19 : 0)) * scale : 0
+    const width = full ? 68 * scale : 14 * scale + extra * 0.5
+    const offset = full ? 0 : extra * 0.5
+    const top = full ? 42 : 16
     let x = Math.round(p.x),
       y = Math.round(p.y - Math.min(27, w.ppm * 0.6) - 9)
-    for (
-      let j = 0;
-      j < 4 &&
-      booked.some(
-        (q) =>
-          Math.abs(q.x - x) < (q.flag ? q.flag + 14 : (full ? 60 : 26) * scale) &&
-          Math.abs(q.y - y) < (q.flag ? 23 : 24 * scale),
-      );
-      j++
-    )
-      y -= 22 * scale
-    booked.push({ x, y })
+    if (tag) x = clamp(x, 16, W - extra - 16)
+    // Spread crowded markers in two axes, prioritising the closest slot.
+    // Keep their ground tethers when a caption has to shift to the side.
+    const ox = x,
+      oy = clamp(y, 51 + top, H - 10)
+    for (let j = 0; j < 17; j++) {
+      const row = Math.ceil(j / 3)
+      const trialX = clamp(
+        ox + (j === 0 ? 0 : [1, 0, -1][j % 3]) * Math.ceil(row / 2) * (width + 10),
+        13,
+        W - extra - 13,
+      )
+      const trialY = clamp(oy - row * (full ? 34 : 22) * scale, 49 + top, H - 12)
+      if (
+        !booked.some(
+          (q) =>
+            Math.abs(q.x - trialX - offset) < width + (q.flag || 14) &&
+            Math.abs(q.y - trialY) < (q.full || full ? 37 : 22) * scale,
+        )
+      ) {
+        x = trialX
+        y = trialY
+        break
+      }
+    }
+    booked.push({ x: x + offset, y, flag: width, full })
     b.hits.push({ x, y, id: u.id, friend, i })
+    if (tag) b.hits.push({ x: x + 12 * scale + extra * 0.5, y, id: u.id, friend, i })
     line([{ x, y }, p], color + '95', 1)
     if (sel) disc(u, 2, gold, 1.6)
     c.save()
@@ -321,9 +424,31 @@ export function plot(b) {
       c.fillStyle = u.work ? '#80edb5' : u.suppression > 0.35 ? red : blue
       c.fillRect(-12, 9, 24 * (u.work || (u.n === 1 && u.maxN === 1 ? u.hp / 100 : u.n / u.maxN)), 2)
     }
+    if (tag) {
+      let left = 14
+      const stamp = (icon, col, progress) => {
+        c.fillStyle = col
+        c.fillRect(left, -8, 17, 16)
+        c.fillStyle = '#0e1c21'
+        c.font = 'bold 13px sans-serif'
+        c.fillText(icon, left + 8.5, 0.5)
+        if (progress > 0) {
+          c.fillStyle = ink
+          c.fillRect(left, 9, 17, 3)
+          c.fillStyle = col
+          c.fillRect(left, 9, 17 * progress, 2)
+        }
+        left += 19
+      }
+      if (tag.glyph) stamp(tag.glyph, tag.color, tag.progress)
+      if (tag.overloaded) stamp('重', red, 0)
+    }
     if (full) {
       const t = friend
-        ? u.name + ' · ' + u.state
+        ? u.name +
+          (u.n && !['apc', 'supply', 'tow', 'hq'].includes(u.role) ? ' ' + u.n + '人' : '') +
+          ' · ' +
+          (tag?.name || u.state)
         : (u.disabled ? '可回收' : names[u.role]) + (i ? ' ' + pct(i.confidence) : '')
       label(0, -23, t, color, 12)
     }

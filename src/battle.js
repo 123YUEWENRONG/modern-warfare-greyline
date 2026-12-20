@@ -1,3 +1,4 @@
+import { activity, unitReadout, actionTicker } from './actionsUI.js'
 import { Planner, movedPlan } from './planner.js'
 import { teams } from './orders.js'
 import { mountMobile } from './mobile.js'
@@ -26,7 +27,13 @@ import {
 
 const carryName = { drag: '腋下拖行', rope: '拖带', back: '背负', shoulder: '肩扛', stretcher: '双人担架' }
 const xy = (p) => Math.round(p.x) + ' / ' + Math.round(p.z)
-const layers = { base: '标准态势', route: '路径与交战', cost: '通行成本', link: '通信网络' }
+const layers = {
+  base: '标准态势',
+  route: '路径与交战',
+  cost: '通行成本',
+  link: '通信网络',
+  actions: '动作与痕迹',
+}
 const speedList = [0.5, 1, 2, 4]
 const fields = (vals) =>
   Object.entries(vals)
@@ -126,7 +133,7 @@ export class Battle {
    <div id="targets"></div>
    <div id="timegroup"><span id="elapsed"></span><small> / ${clock(s.limit)}</small></div></div>
    <div class="speedbar"></div>
-   <div class="cluster topbuttons"><span id="network"></span><span id="fogslot"></span>${ib('fieldHelp', 'book', '指挥手册 · H')}${ib('options', 'menu', '暂停菜单 · Esc')}</div>
+   <div class="cluster topbuttons"><span id="strength" title="我方可行动的徒步人员，不含车辆和指挥所"></span><span id="network"></span><span id="fogslot"></span>${btn('inspect', icon('pulse', 17) + '<span>动作</span>', 'ax-header', '动作诊断 · I')}${ib('fieldHelp', 'book', '指挥手册 · H')}${ib('options', 'menu', '暂停菜单 · Esc')}</div>
   </header>
   <section id="orders" class="panel"></section>
   <div class="leftbottom"><div id="rlog" class="panel"></div></div>
@@ -503,6 +510,7 @@ export class Battle {
     const close = ib('clear', 'close', '关闭详情')
     return u
       ? `<div class="pair"><h3>${u.side ? '敌方 · ' : ''}${u.name}　<em>${names[u.role]}</em></h3>${close}</div>
+  ${!u.side ? unitReadout(s, u) : ''}
   <b class="cyan">${u.state}　${u.n}/${u.maxN}</b>
   <p class="note">${u.reason || '等待情况更新'}</p>
   ${u.side ? '' : '<p style="color:var(--gold)">' + (plan.group[1][u.groupKey] || '独立行动') + (u.role === 'supply' ? ' · 载弹 ' + Math.floor(u.supplyAmmo) + ' · 燃料 ' + Math.floor(u.supplyFuel) : u.role === 'apc' ? ' · 燃料 ' + u.fuel.toFixed(1) : '') + '</p>'}
@@ -559,6 +567,11 @@ export class Battle {
         )
         .join(''),
     )
+    const present = s.units.reduce(
+      (n, u) => n + (!u.side && live(u) && !['apc', 'supply', 'tow', 'hq'].includes(u.role) ? u.n : 0),
+      0,
+    )
+    setHTML($('#strength'), icon('army', 14) + '我方 ' + present + ' 人')
     setHTML($('#network'), icon('signal', 17) + pct(cmd.link) + (cmd.ew ? ' 干扰' : ''))
     setHTML(
       $('#delivery'),
@@ -593,7 +606,7 @@ export class Battle {
                 '</b><span>' +
                 names[u.role] +
                 '</span><span>' +
-                u.state +
+                activity(u) +
                 '</span>',
               'roster ' + (u.id === this.selected ? 'active' : ''),
             ),
@@ -633,14 +646,15 @@ export class Battle {
       )
     livePanel($('#info'), this.info())
     const log = s.logs.filter((l) => l.side !== 1)
-    setHTML(
+    livePanel(
       $('#rlog'),
       '<div class="pair"><span class="row">' +
         icon('radio', 14) +
         ' 战场通信</span>' +
+        btn('inspect', '动作诊断', 'link') +
         btn('logs', '全部记录 ' + icon('chevron', 13), 'link') +
         '</div>' +
-        log
+        actionTicker(s, log, this.layer)
           .slice(-3)
           .reverse()
           .map(
@@ -696,13 +710,15 @@ export class Battle {
       $('#tips'),
       btn('target', icon('flag', 14) + warn, 'tipline') +
         '<small>' +
-        (this.layer === 'cost'
-          ? '蓝色通行顺畅 · 红色通行成本高'
-          : this.layer === 'link'
-            ? '蓝色链路正常 · 红色链路衰减'
-            : known.length
-              ? '敌情 ' + known.length + ' 条　 ·　当前可见'
-              : '滚轮缩放　拖动平移　Q / E 旋转') +
+        (this.layer === 'actions'
+          ? '虚线圈为推断线索 · I 检查动作与协同'
+          : this.layer === 'cost'
+            ? '蓝色通行顺畅 · 红色通行成本高'
+            : this.layer === 'link'
+              ? '蓝色链路正常 · 红色链路衰减'
+              : known.length
+                ? '敌情 ' + known.length + ' 条　 ·　当前可见'
+                : '滚轮缩放　拖动平移　Q / E 旋转') +
         '</small>',
     )
     const corners = [
@@ -862,6 +878,7 @@ export class Battle {
       KeyH: 'fieldHelp',
       Tab: 'hide',
       KeyL: 'logs',
+      KeyI: 'inspect',
       KeyR: 'resetCamera',
       KeyG: 'aim',
       KeyC: 'target',

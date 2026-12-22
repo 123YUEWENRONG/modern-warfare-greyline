@@ -47,6 +47,7 @@ export function mountMobile(b) {
     '<nav class="m-dock" aria-label="战场工具">' +
       drawerButton('orders', '指令', 'flag', 'orders') +
       btn('planner', icon('maneuver', 19) + '推演', 'm-plan') +
+      btn('nodes', icon('pin', 19) + '节点', 'm-nodes') +
       drawerButton('map', '地图', 'layers', 'mini-panel') +
       btn('logs', icon('radio', 19) + '通信') +
       btn('fieldHelp', icon('book', 19) + '手册') +
@@ -128,7 +129,7 @@ export function mountMobile(b) {
     if (action === 'target' || action === 'resetCamera') b.act('clear')
     if (
       target === map ||
-      ['planner', 'target', 'follow', 'aim', 'homeGoal', 'resetCamera', 'hide'].includes(action)
+      ['planner', 'nodes', 'target', 'follow', 'aim', 'homeGoal', 'resetCamera', 'hide'].includes(action)
     )
       open('')
   })

@@ -594,3 +594,94 @@
     font-size: 11px;
   }
 }
+#ax #ax-sub button {
+  white-space: nowrap;
+  padding-inline: 4px;
+  min-width: fit-content;
+}
+#ax .ax-person {
+  margin-top: 10px;
+  padding: 7px 10px 10px;
+  background: #18323766;
+  border-inline-start: 2px solid #6ec3d5;
+  font-size: 13px;
+}
+#ax .ax-person.ax-risk {
+  border-color: var(--amber);
+}
+#ax .ax-person.ax-out {
+  background: #5a333326;
+  border-color: #bb6850;
+}
+#ax .ax-files button,
+#ax .ax-person > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#ax .ax-person > div:first-child {
+  min-height: 32px;
+}
+#ax .ax-person > div > b {
+  color: #9be1c0;
+  font-weight: 500;
+}
+#ax .ax-out > div > b,
+#ax .ax-out > b {
+  color: #f2a788;
+}
+#ax .ax-files button,
+#ax .ax-rosterback {
+  color: var(--ice);
+  padding: 10px 6px;
+  min-height: 40px;
+  width: 100%;
+  font-size: 13px;
+  border-bottom: 1px solid var(--line);
+}
+#ax .ax-rosterback {
+  margin-top: 6px;
+  border: 1px solid #83aeb94a;
+  background: #61e0ff09;
+}
+#ax .ax-files span {
+  color: #a6bcbd;
+}
+#ax .ax-files small,
+#ax .ax-person small,
+#ax .ax-person button {
+  margin-left: auto;
+}
+#ax .ax-history {
+  min-height: 32px;
+  color: var(--ice);
+  font-size: 12px;
+  gap: 3px;
+}
+#ax .ax-person p {
+  margin: 0 0 8px;
+  font-size: 12px;
+}
+#ax .ax-person .ax-vitals {
+  justify-content: space-between;
+  gap: 2px;
+  color: var(--quiet);
+  font-size: 12px;
+}
+#ax .ax-vitals b {
+  display: block;
+  margin-top: 4px;
+  font: 13px var(--mono);
+  color: #e1f0ed;
+}
+@media (max-width: 680px), (max-height: 480px) {
+  #ax .ax-person {
+    padding: 3px 8px 7px;
+  }
+  #ax .ax-person > div:first-child {
+    min-height: 34px;
+  }
+  #ax .ax-person p {
+    margin-bottom: 5px;
+  }
+}

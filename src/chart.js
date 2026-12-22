@@ -22,8 +22,8 @@ const docks = [
 ]
 export function objectives(sim) {
   if (sim.objectives?.length) return sim.objectives
-  const list = sim.map.theater === 'river' ? docks : sites
-  return list.map(([x, z, name], i) => ({ x, z, name, code: 'ABC'[i] }))
+  const list = sim.map.sites ?? (sim.map.theater === 'river' ? docks : sites)
+  return list.map(([x, z, name], i) => ({ x, z, name, code: 'ABC'[i], label: ['通信', '补给', '退路'][i] }))
 }
 const cache = new WeakMap()
 function ink(c) {
@@ -148,19 +148,20 @@ function drawBase(c, map, mode) {
   const { path, box, text, disc } = ink(c)
   const paper = mode === 'report',
     mini = mode === 'mini',
-    port = map.theater === 'river'
+    port = map.theater === 'river',
+    pit = map.theater === 'quarry'
   let seed = 29475
   const rnd = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296
   const outline = paper ? '#595540' : '#b2beac',
     dim = paper ? '#6c6147' : '#b2c2ae'
-  box(0, 0, W, H, paper ? '#e4dabc' : '#283433')
+  box(0, 0, W, H, paper ? '#e4dabc' : pit ? '#493d33' : '#283433')
   const shade = c.createRadialGradient(250, 151, 20, 272, 162, 340)
-  shade.addColorStop(0, paper ? '#faf3d652' : '#7d918238')
+  shade.addColorStop(0, paper ? '#faf3d652' : pit ? '#cd977652' : '#7d918238')
   shade.addColorStop(1, paper ? '#74513230' : '#03101286')
   box(0, 0, W, H, shade)
   // Surveyed parcels, tree belts and track marks.
   if (!mini) {
-    if (!port)
+    if (!port && !pit)
       for (const s of [-1, 1]) {
         for (const [x, z, w, d, angle] of [
           [43, 14, 25, 13, -0.04],
@@ -209,7 +210,34 @@ function drawBase(c, map, mode) {
           }
         }
       }
-    contours(c, paper)
+    if (pit) {
+      // Quarry flats retain the cut marks and spoil fans of each bench.
+      for (const o of map.obstacles.filter((o) => o.kind === 'bench')) {
+        const a = (o.w * W) / WIDTH,
+          b = (o.d * H) / DEPTH,
+          x = X(o.x),
+          y = Y(o.z)
+        for (let i = 1; i <= 4; i++) {
+          const w = a / 2 + i * 3,
+            h = b / 2 + i * 2
+          path(
+            [
+              [x - w, y - h + 6],
+              [x - w + 5, y - h],
+              [x + w - 6, y - h],
+              [x + w, y - h + 6],
+              [x + w, y + h - 6],
+              [x + w - 7, y + h],
+              [x - w + 4, y + h],
+              [x - w, y + h - 6],
+              [x - w, y - h + 6],
+            ],
+            paper ? '#80512d4e' : '#f2b36c41',
+            0.84,
+          )
+        }
+      }
+    } else contours(c, paper)
     for (let i = 0; i < 5600; i++) box(rnd() * W, rnd() * H, 1, 0.9, rnd() < 0.5 ? '#030b0b1d' : '#fffde720')
   }
   // The river is permanent. Draw the bridge decks over the channel so the
@@ -262,7 +290,15 @@ function drawBase(c, map, mode) {
   for (const { x, z, w, d } of map.roads || []) {
     const a = (w * W) / WIDTH,
       b = (d * H) / DEPTH
-    box(X(x) - a / 2, Y(z) - b / 2, a, b, paper ? '#d1c39e' : '#49514b', paper ? '#837c6690' : '#aeb8a280', 0.9)
+    box(
+      X(x) - a / 2,
+      Y(z) - b / 2,
+      a,
+      b,
+      paper ? '#d1c39e' : pit ? '#806955' : '#49514b',
+      paper ? '#837c6690' : '#aeb8a280',
+      0.9,
+    )
   }
   for (const o of map.bridges || []) {
     const x = X(o.x - o.w / 2),
@@ -328,6 +364,59 @@ function drawBase(c, map, mode) {
       if (!mini)
         for (let k = 0; k < Math.max(a, b); k += 2.1)
           box(x + rnd() * a - 1, y + rnd() * b - 1, 2, 2, paper ? '#6d664c7f' : '#b4a68b7f')
+    } else if (o.kind === 'bench') {
+      box(x + 2.4, y + 2.4, a, b, '#110b0859')
+      const bevel = Math.min(a * 0.2, b * 0.2, 3.4)
+      for (let i = 0; i < 3; i++) {
+        const w = Math.min(a, b) * i * 0.11
+        const l = x + w,
+          r = x + a - w,
+          t = y + w,
+          u = y + b - w
+        path(
+          [
+            [l, t + bevel],
+            [l + bevel, t],
+            [r - bevel, t],
+            [r, t + bevel],
+            [r, u - bevel],
+            [r - bevel, u],
+            [l + bevel, u],
+            [l, u - bevel],
+            [l, t + bevel],
+          ],
+          paper ? '#895e46' : '#efb392bd',
+          0.9,
+          (paper ? ['#ab8766', '#bb9876', '#c8ac86'] : ['#693e32', '#865239', '#a97550'])[i],
+        )
+      }
+      if (!mini)
+        for (let j = 3; j < a - 1; j += 4.5)
+          path(
+            [
+              [x + j, y + b - 2],
+              [x + j - 1.5, y + b + 1],
+            ],
+            paper ? '#74452999' : '#ffd6a6b0',
+            1,
+          )
+    } else if (o.kind === 'crusher' || o.kind === 'mast' || o.kind === 'scales') {
+      box(x + 2, y + 2, a, b, '#19100788')
+      box(x, y, a, b, paper ? '#b0946d' : '#ae813b', paper ? '#6d503a' : '#fbda9c', 1.1)
+      if (o.kind === 'crusher') {
+        box(x + 2, y + 2, a * 0.24, b - 4, '#523e35')
+        path(
+          [
+            [x + a * 0.26, y + b / 2],
+            [x + a * 0.72, y + b / 2],
+          ],
+          '#3d342c',
+          3.2,
+        )
+        disc(x + a * 0.84, y + b / 2, b * 0.34, '#745239', '#eed3a3', 1.2)
+      } else if (o.kind === 'mast') {
+        for (const i of [1, 4, 7]) disc(x + a / 2, y + b / 2, i, '#26150e55', '#f9db9b', 1)
+      } else for (let j = 1; j < a - 4; j += 6) box(x + j, y + 1, 3, b - 2, '#443428')
     } else if (o.kind === 'tank') {
       box(x, y, a, b, paper ? '#b0a789' : '#58645e', dim, 0.85)
       for (const bx of [x + a * 0.26, x + a * 0.74]) {
@@ -470,6 +559,29 @@ function drawBrief(c, sim) {
   path([...zone, [0, H], [0, 0]], null, 1, '#419acc1f')
   path(zone, blue + 'a5', 1.35, null, [7, 4])
 
+  // Functional links belong to the public briefing, never to unit intel.
+  for (let i = 0; i < sites.length; i++) {
+    const a = sites[i],
+      b = sites[(i + 1) % sites.length]
+    path(
+      [
+        [X(a.x), Y(a.z)],
+        [X(b.x), Y(b.z)],
+      ],
+      '#1f201c9a',
+      3.5,
+    )
+    path(
+      [
+        [X(a.x), Y(a.z)],
+        [X(b.x), Y(b.z)],
+      ],
+      '#ffc38db5',
+      1.6,
+      null,
+      [3, 4],
+    )
+  }
   // Emphasize the opening objective without locking either of the others.
   // River routes follow the bridge lanes.
   for (const o of sites) {
@@ -477,16 +589,23 @@ function drawBrief(c, sim) {
       py = Y(o.z),
       d = Math.sign(o.z)
     const x = px - 34
-    const pts = d
-      ? [
-          [base + 16, H / 2 + 13 * d],
-          [base + 46, py],
-          [x, py],
-        ]
-      : [
-          [base + 28, H / 2],
-          [x, H / 2],
-        ]
+    const pts =
+      sim.map.theater === 'quarry' && d
+        ? [
+            [base + 16, H / 2 + 13 * d],
+            [X(d < 0 ? -37 : -29), py],
+            [x, py],
+          ]
+        : d
+          ? [
+              [base + 16, H / 2 + 13 * d],
+              [base + 46, py],
+              [x, py],
+            ]
+          : [
+              [base + 28, H / 2],
+              [x, H / 2],
+            ]
     path(pts, '#15232578', 4.2)
     const first = o.code === (sim.sequence || 'ABC')[0]
     path(pts, first ? '#ffe09f' : blue, first ? 2.7 : 1.6, null, first ? [12, 3] : [7, 6])
@@ -543,8 +662,11 @@ function drawBrief(c, sim) {
     diamond(x, y, 16, hot, '#ffd39b', 1.15)
     text(o.code, x, y + 0.5, '#20170e', 16, 800, 'center', null, true)
     const ly = y + (o.z < 0 ? -43 : 43)
-    box(x - 37, ly - 11, 74, 23, '#151f1ff0', hot + 'bb', 1)
-    text(o.name, x, ly, '#ffb578', 13, 700)
+    const label = o.label || ['通信', '补给', '退路']['ABC'.indexOf(o.code)]
+    const width = 15 + o.name.length * 13 + label.length * 11
+    box(x - width / 2, ly - 11, width, 22, '#151f1ff0', hot + 'bb', 1)
+    text(o.name, x - width / 2 + 5, ly, '#ffb578', 13, 700, 'left')
+    text(label, x + width / 2 - 5, ly, '#fff5dc', 11, 600, 'right')
   }
 }
 
@@ -589,18 +711,28 @@ function drawMini(c, sim, data, bg) {
     path(line, color, 3, null, [10, 5])
     disc(...line.at(-1), 7, '#182527', color, 2.7)
   }
+  for (let i = 0; i < sites.length; i++) {
+    const a = sites[i],
+      b = sites[(i + 1) % sites.length]
+    if (a.online && b.online)
+      path(
+        [
+          [X(a.x), Y(a.z)],
+          [X(b.x), Y(b.z)],
+        ],
+        '#82d1edaf',
+        2.4,
+        null,
+        [4, 5],
+      )
+  }
   for (const o of sites) {
     const x = X(o.x),
       y = Y(o.z),
-      color = (o.taken ?? o.progress >= 1) ? blue : hot
+      color = o.blocked ? '#d1a6ff' : o.online || o.taken ? blue : hot
     disc(x, y, 25, color + '18', color, 2.6, [6, 4])
-    if (o.progress > 0 && o.progress < 1) {
-      c.beginPath()
-      c.arc(x, y, 25, -Math.PI / 2, TAU * o.progress - Math.PI / 2)
-      c.lineWidth = 4
-      c.strokeStyle = blue
-      c.stroke()
-    }
+    const state = o.status || o.label
+    if (state) text(state, x + 14, y - 32, color, 17, 700, 'left', '#111b1d')
     text(o.code, x, y - 32, color, 23, 800, 'center', '#111b1d', true)
   }
   const g = sim.orders?.[0]?.goal
@@ -631,11 +763,36 @@ function drawReport(c, sim, data) {
   const paper = '#eee5cc',
     ally = '#12638b',
     enemy = '#a6372c'
-  for (const o of objectives(sim)) {
-    disc(X(o.x), Y(o.z), 25, '#db9e3135', '#875322', 1.3, [4, 3])
-    diamond(X(o.x), Y(o.z), 10, paper, '#875322', 1.5)
-    text(o.code, X(o.x), Y(o.z) + 0.5, '#75411c', 11, 700, 'center', null, true)
-    text(o.name, X(o.x), Y(o.z) + (o.z > 0 ? 39 : -39), '#75411c', 12, 700, 'center', paper)
+  // A scrubbed report reads the last completed sample. Do not fall back to
+  // the final network state when replaying an earlier part of the operation.
+  const history = data.history ?? []
+  let frame = history.length ? undefined : data.nodes
+  for (let i = history.length - 1; i >= 0; i--) {
+    if (history[i].t <= limit) {
+      frame = history[i].nodes
+      break
+    }
+  }
+  const sites = objectives(sim).map((o) => {
+    const state = frame?.find((n) => n.code === o.code) || (history.length ? {} : o)
+    const color = state.blocked ? '#643e83' : state.online ? ally : state.taken ? '#1c6952' : '#75411c'
+    return { x: X(o.x), y: Y(o.z), code: o.code, name: o.name, state, color }
+  })
+  for (let i = 0; i < sites.length; i++) {
+    const a = sites[i],
+      b = sites[(i + 1) % sites.length]
+    if (a.state.online && b.state.online)
+      path(
+        [
+          [a.x, a.y],
+          [b.x, b.y],
+        ],
+        ally,
+        2.8,
+        null,
+        [3, 4],
+      )
+    disc(a.x, a.y, 25, a.color + '1f', a.color, 1.3, [4, 3])
   }
   let label
   const trails = [...(data.trails || [])].sort((a, b) => Number(a.id === selected) - Number(b.id === selected))
@@ -666,6 +823,19 @@ function drawReport(c, sim, data) {
     box(-4.4, -1, 8.8, 2, col)
     box(-1, -4.4, 2, 8.8, col)
     c.restore()
+  }
+  // Keep functional state legible over the accumulated movement trails.
+  for (const { x, y, code, name, state, color } of sites) {
+    const ly = y + (y > H / 2 ? 36 : -36)
+    diamond(x, y, 10, paper, color, 1.5)
+    text(code, x, y + 0.5, color, 11, 700, 'center', null, true)
+    const details = [state.label, state.status].filter(Boolean).join(' · ')
+    if (details) {
+      const w = 18 + name.length * 12 + details.length * 11
+      box(x - w / 2, ly - 9, w, 18, paper + 'ed', color + '90')
+      text(name, x - w / 2 + 6, ly, color, 12, 700, 'left')
+      text(details, x + w / 2 - 6, ly, color, 11, 700, 'right')
+    } else text(name, x, ly, color, 12, 700, 'center', paper)
   }
   if (label) {
     let [name, x, y, col] = label

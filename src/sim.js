@@ -1,4 +1,26 @@
 import {
+  initMembers,
+  thinkMembers,
+  memberAim,
+  memberSight,
+  memberShooter,
+  memberFire,
+  memberHit,
+} from './individuals.js'
+import { initWorks, submitWorks, updateWorks, runWork, damageWorks } from './works.js'
+import {
+  retargetGroups,
+  initNodes,
+  setPolicy,
+  relayGain,
+  serviceBase,
+  controlPolicy,
+  nextNode,
+  updateNodes,
+  runNodeWork,
+  damageNodes,
+} from './nodes.js'
+import {
   kit,
   locked,
   tickAction,
@@ -97,6 +119,7 @@ const reinforcements = [
 const active = (u) => (fighter(u) || ['scout', 'sniper', 'mg', 'at'].includes(u.role)) && live(u)
 const defaults = { ammo: 180, parts: 6, med: 6, fuel: 20, shells: 5, drones: 2, smoke: 5 }
 function dispatchLabel(p) {
+  if (p.policy) return '节点重排 · ' + p.policy.sequence
   if (p.plan) return '更新战术编组与行进路线'
   const ls = p.mission
     ? [
@@ -121,6 +144,7 @@ export class Sim {
     theater = 'village',
     scale = 'standard',
     sequence = 'ABC',
+    policy = null,
     climate = 'mixed',
     stage = 0,
     seed = 123,
@@ -154,23 +178,25 @@ export class Sim {
     this.effects = []
     this.logs = []
     const river = theater === 'river'
-    const names = river
-      ? [
-          [0, 0, '中央大桥'],
-          [20, -27, '北岸泵站'],
-          [23, 27, '南岸船坞'],
-        ]
-      : [
-          [0, 0, '桥头路口'],
-          [18, -19, '北侧粮站'],
-          [22, 20, '南线货场'],
-        ]
+    const names =
+      this.map.sites ??
+      (river
+        ? [
+            [0, 0, '中央大桥'],
+            [20, -27, '北岸泵站'],
+            [23, 27, '南岸船坞'],
+          ]
+        : [
+            [0, 0, '桥头路口'],
+            [18, -19, '北侧粮站'],
+            [22, 20, '南线货场'],
+          ])
     this.objectives = names.map(([x, z, name], i) => ({
       code: 'ABC'[i],
       x,
       z,
       name,
-      progress: 0,
+
       taken: false,
       friendly: 0,
       enemy: 0,
@@ -305,11 +331,14 @@ export class Sim {
         this.report(0, u, '战前侦察', clamp(0.5 + intel * 0.28), 2)
     }
     this.nav.update()
+    initWorks(this)
+    initNodes(this, policy)
     this.plans = initSide((s) => defaultPlan(this, s))
     for (const s of [0, 1]) this.applyPlan(this.plans[s], s, true)
     initAtoms(this)
     initTraces(this)
-    this.log(0, '任务下达 · 三个据点同时开放，可自由选择进攻次序', 1)
+    setPolicy(this, 0, this.network[0].policy, true)
+    this.log(0, '任务下达 · 清剿、排爆、修复、警戒、接网，可随时重排节点', 1)
   }
   spawn(side, role, name, p, n, load, ammo, sight) {
     const u = {
@@ -460,6 +489,15 @@ export class Sim {
     const groups = structuredClone(plan.groups)
     const assigned = new Set()
     const previous = this.plans[s]
+    const policy = this.network[s].policy
+    if (!s)
+      retargetGroups(
+        this,
+        s,
+        groups.filter((g) => g.auto && g.goal),
+        policy,
+        policy,
+      )
     for (const g of groups) {
       if (g.mission === 'withdraw') {
         g.mission = 'take'
@@ -483,6 +521,7 @@ export class Sim {
       g.ids.push(u.id)
     }
     this.plans[s] = { groups }
+    if (plan.works) submitWorks(this, s, plan.works)
     if (initial) {
       for (const p of this.preview({ groups }, s)) Object.assign(this.units[p.id - 1], copy(p))
     }
@@ -507,6 +546,7 @@ export class Sim {
         u.groupKey = g.key
       }
     }
+    if (initial) for (const u of this.units) if (u.side === s) initMembers(this, u)
     const lead = groups.find((g) => g.ids.length) || groups[0]
     this.command[s].retreat = null
     Object.assign(this.orders[s], {
@@ -527,7 +567,10 @@ export class Sim {
       order.mission = 'take'
     }
     const tasked = p.mission || p.goal || p.window != null
-    if (!s && p.reserve != null) cmd.reserveOverride = true
+    if (!s && p.reserve != null) {
+      cmd.reserveOverride = true
+      this.network[s].policy.reserve = p.reserve ? 'auto' : 'hold'
+    }
     Object.assign(order, p)
     if (order.mission === 'withdraw') order.group = 'all'
     if (tasked) {
@@ -622,7 +665,8 @@ export class Sim {
         continue
       }
       const p = q.patch
-      if (p.plan) this.applyPlan(p.plan, s)
+      if (p.policy) setPolicy(this, s, p.policy)
+      else if (p.plan) this.applyPlan(p.plan, s)
       else this.redirect(p, s)
       this.log(s, '已确认 · ' + q.text + ' / 延迟 ' + (this.t - q.sent).toFixed(1) + ' 秒', 1)
       q.done = true
@@ -720,6 +764,7 @@ export class Sim {
           1,
         )
       }
+      u.link = clamp(u.link + relayGain(this, u), 0.08, 1)
       strength += fighter(u) ? u.n : 0
       signal += u.link
       resolve += u.morale
@@ -731,8 +776,9 @@ export class Sim {
       for (const target of contacts) {
         const r = d(u, target)
         if (
-          r > range * signature(target) ||
-          (!this.nav.los(u, target) && (!u.peekOrigin || !this.nav.los(u.peekOrigin, target)))
+          (r > range * signature(target) ||
+            (!this.nav.los(u, target) && (!u.peekOrigin || !this.nav.los(u.peekOrigin, target)))) &&
+          !memberSight(this, u, target, range * signature(target))
         )
           continue
         if (live(target)) u.seen.push(target.id)
@@ -826,10 +872,11 @@ export class Sim {
       )
       u.shiftWatch = null
     }
-    u.hp -= damage
+    const casualty = memberHit(this, u, damage, attacker)
+    u.hp = casualty ? casualty.hp : u.hp - damage
     u.lastHit = this.t
     u.morale = clamp(u.morale - B.morale.hit * 0.01)
-    if (!melee) this.fx('hit', u, u, s)
+    if (!melee) this.fx('hit', casualty ? { id: u.id, x: casualty.x, z: casualty.z } : u, u, s)
     if (vehicle(u) || u.role === 'hq') {
       if (u.hp > 14) return
       u.wreck = u.hp < -48 || u.role === 'hq'
@@ -851,11 +898,14 @@ export class Sim {
         event(this, u, 'degrade', '指挥节点中断', '设备受损', '本地判断 · 等待工兵抢修', u.drill?.chain)
       }
       this.fx('explosion', u, u, s)
-    } else if (u.hp <= 0) {
+    } else if (casualty?.lost || u.hp <= 0) {
       u.n--
-      u.hp = u.n ? 100 : 0
+      if (!casualty) u.hp = u.n ? 100 : 0
       const dead = this.rng() < 0.27
-      const p = this.nav.free(P(u.x + this.rng() * 2 - 1, u.z + this.rng() * 2 - 1), 0.21)
+      const p = this.nav.free(
+        casualty ? copy(casualty) : P(u.x + this.rng() * 2 - 1, u.z + this.rng() * 2 - 1),
+        0.21,
+      )
       this.casualties.push({
         id: ++this.sequence,
         side: s,
@@ -867,6 +917,7 @@ export class Sim {
         role: u.role,
         at: this.t,
         source: u.id,
+        memberId: casualty?.memberId,
       })
       if (dead) leave(this, u, 'body', p)
       if (!u.n || (!u.action?.passive && u.action)) cancel(this, u, '队员伤亡')
@@ -931,6 +982,8 @@ export class Sim {
       a.hp = Math.max(0, a.hp - (rocket ? 76 : 130) * (1 - r / radius))
       if (a.hp === 0) gap = true
     }
+    damageWorks(this, p, radius, rocket ? 76 : 130)
+    damageNodes(this, p, radius)
     if (!rocket)
       this.log(
         s,
@@ -1133,7 +1186,7 @@ export class Sim {
       if (!live(t) || t.side === s) continue
       const weapon = this.weapon(u, t),
         spec = weapons[weapon]
-      if (dist > spec[0] || !this.nav.los(u, t)) continue
+      if ((dist > spec[0] || !this.nav.los(u, t)) && !memberSight(this, u, t, spec[0])) continue
       if (vehicle(t) && !['armor', 'at', 'mg'].includes(weapon) && dist > 10) continue
       if (o.roe === 'return' && this.t - u.lastHit > 9 && dist > 9) continue
       if (o.roe === 'careful' && dist > spec[0] * 0.77 && u.cover < 0.38 && this.t - u.lastHit > 5) continue
@@ -1157,21 +1210,25 @@ export class Sim {
   }
   shot(u, t, shot = { id: 'single' }) {
     if (!canFire(u)) return false
+    const shooter = memberShooter(this, u, t)
+    if (!shooter) return false
     const s = u.side,
       o = this.orders[s],
       rs = this.resources[s],
       w = this.weapon(u, t)
     const [range, wait, hit, damage, supp] = weapons[w]
     // Hold fire if another team is masking the line between muzzle and aim point.
-    const r = d(u, t),
-      x = t.x - u.x,
-      z = t.z - u.z
+    const r = d(shooter, t),
+      x = t.x - shooter.x,
+      z = t.z - shooter.z
     if (
       this.units.some((a) => {
         if (u === a || a.side !== s || !live(a)) return false
-        const f = ((a.x - u.x) * x + (a.z - u.z) * z) / (r * r || 1)
+        const f = ((a.x - shooter.x) * x + (a.z - shooter.z) * z) / (r * r || 1)
         return (
-          f > 0.07 && f < 0.95 && Math.hypot(a.x - u.x - x * f, a.z - u.z - z * f) < (vehicle(a) ? 1.28 : 0.45)
+          f > 0.07 &&
+          f < 0.95 &&
+          Math.hypot(a.x - shooter.x - x * f, a.z - shooter.z - z * f) < (vehicle(a) ? 1.28 : 0.45)
         )
       })
     ) {
@@ -1183,12 +1240,12 @@ export class Sim {
       hit *
         (shot.id === 'single' ? 1.07 : shot.id === 'long' ? 0.92 : 1) *
         clamp(1 + (signature(t) - 1) * 0.42, 0.76, 1.15) *
-        u.training *
-        (0.76 + u.morale * 0.37) *
+        shooter.training *
+        (0.76 + shooter.morale * 0.37) *
         (1.28 - (r / range) * 0.57) *
-        (1 - 0.61 * this.nav.cover(t, u)) *
-        (1 - 0.45 * u.suppression) *
-        (1 - 0.25 * u.fatigue) *
+        (1 - 0.61 * this.nav.cover(t, shooter)) *
+        (1 - 0.45 * shooter.suppression) *
+        (1 - 0.25 * shooter.fatigue) *
         (o.roe === 'careful' ? 1.15 : 1) *
         (t.moving ? 0.88 : 1) *
         ((u.n / u.maxN) * 0.26 + 0.74),
@@ -1202,10 +1259,11 @@ export class Sim {
     u.yaw = Math.atan2(x, z)
     u.flash = this.t + (w === 'mg' ? 0.8 : 0.44)
     u.firing = true
-    this.fx(heavy ? 'heavy' : 'shot', u, p, s)
-    Object.assign(this.effects.at(-1), { burst: shot.id, uid: u.id })
+    this.fx(heavy ? 'heavy' : 'shot', { id: u.id, x: shooter.x, z: shooter.z }, p, s)
+    Object.assign(this.effects.at(-1), { burst: shot.id, uid: u.id, memberId: u.shooterId })
     u.lastBurst = shot.id
     fired(this, u, t, shot)
+    memberFire(this, u, t, shot.id === 'long' ? 2 : 1)
     this.stats[s].shots++
     u.nextFire =
       this.t +
@@ -1241,16 +1299,10 @@ export class Sim {
     return true
   }
   nextSite(s = 0) {
-    const sites = this.objectives.filter((o) => !o.taken)
-    if (!sites.length) return this.objectives[0]
-    if (!s)
-      for (const code of this.prioritySequence) {
-        const site = sites.find((o) => o.code === code)
-        if (site) return site
-      }
-    return sites[0]
+    return nextNode(this, s)
   }
   direct(s) {
+    controlPolicy(this, s)
     const cmd = this.command[s],
       o = this.orders[s]
     if (o.mission === 'withdraw') {
@@ -1271,7 +1323,14 @@ export class Sim {
     if (!s) {
       const next = this.nextSite(s)
       for (const g of groups) {
-        if (!g.auto || !this.objectives.some((p) => p.taken && d(p, g.goal) < 5)) continue
+        if (
+          !g.auto ||
+          d(g.goal, next) < 0.1 ||
+          !this.objectives.some(
+            (p) => (p.taken || this.network[s].policy.modes[p.code] !== 'take') && d(p, g.goal) < 5,
+          )
+        )
+          continue
         g.goal = copy(next)
         if ((o.group === 'all' && g === groups[0]) || o.group === g.key) o.goal = copy(next)
         for (const id of g.ids) {
@@ -1386,9 +1445,10 @@ export class Sim {
       r = this.resources[s]
     const g = this.groupFor(u)
     const reroute = s && g.mission === 'take' && u.defense
-    const waypoint = this.routePoint(u, g)
-    const hold = g.mission !== 'withdraw' && u.departure > this.t
-    const goal = waypoint || reroute || g.goal,
+    const reserveOrder = u.role === 'reserve' && this.network[s].policy.reserve !== 'auto'
+    const waypoint = reserveOrder ? null : this.routePoint(u, g)
+    const hold = !reserveOrder && g.mission !== 'withdraw' && u.departure > this.t
+    const goal = waypoint || u.postGoal || reroute || g.goal,
       base = this.bases[s],
       dist = d(u, goal)
     const local = u.seen.map((id) => this.units[id - 1]).filter((t) => live(t) && t.side !== s)
@@ -1424,7 +1484,7 @@ export class Sim {
       withdraw: g.mission === 'withdraw',
       node: u.role === 'hq' && !waypoint,
       delay: hold,
-      reserve: u.role === 'reserve' && !o.reserve && !waypoint && g.auto,
+      reserve: u.role === 'reserve' && !o.reserve && (reserveOrder || (!waypoint && g.auto)),
       route: !!waypoint,
       supply: !u.ammo && u.maxAmmo && (r.ammo > 0 || hasSupply(this, u)),
       breakContact: rout || (u.role === 'apc' && u.hp < 29 && r.parts > 0),
@@ -1458,7 +1518,11 @@ export class Sim {
         pace = u.style === 'assault' ? 1.15 : 1
         break
       case 'retreat':
-        mark = P(base.x - F * (u.slot % 3), u.lane)
+        mark = serviceBase(this, u, 'exit')
+        if (mark === base || d(u, mark) < 5 || u.passedExit) {
+          mark = P(base.x - F * (u.slot % 3), u.lane)
+          u.passedExit = true
+        }
         state = '有序撤退'
         why = '止损 · 向集结点后撤'
         pace = 1.35
@@ -1492,10 +1556,10 @@ export class Sim {
           why = truck ? '补给车前送中 · ' + Math.ceil(d(u, truck)) + ' 米' : '已报缺弹 · 待补给车调度'
           break
         }
-        mark = base
-        state = '后方取弹'
-        why = d(u, base) < 7 ? '仓库就近补充' : '前送中断 · 返回仓库'
-        if (d(u, base) < 7) {
+        mark = serviceBase(this, u, 'depot')
+        state = mark === base ? '后方取弹' : '前沿取弹'
+        why = d(u, mark) < 7 ? '仓库就近补充' : mark === base ? '前送中断 · 返回仓库' : '转入 B 站补给'
+        if (d(u, mark) < 7) {
           const amount = Math.min(u.maxAmmo, r.ammo)
           r.ammo -= amount
           u.ammo = amount
@@ -1511,8 +1575,9 @@ export class Sim {
           break
         }
         if (!u.regroup || (this.t > u.regroup.until && exposed)) {
-          const back = Math.min(1, 5 / Math.max(0.01, d(u, base)))
-          u.regroup = { x: u.x + (base.x - u.x) * back, z: u.z + (base.z - u.z) * back, until: this.t + 12 }
+          const exit = serviceBase(this, u, 'exit')
+          const back = Math.min(1, 5 / Math.max(0.01, d(u, exit)))
+          u.regroup = { x: u.x + (exit.x - u.x) * back, z: u.z + (exit.z - u.z) * back, until: this.t + 12 }
         }
         mark = u.regroup
         avoid = 4
@@ -1625,6 +1690,18 @@ export class Sim {
     if (g.mission === 'recon' && u.role === 'scout' && dist < 8) state = '近距侦察'
     const drill = applyDrill(this, u, task, mark, pace, avoid)
     if (drill) ({ mark, pace, avoid, state, why } = drill)
+    if (
+      u.postGoal &&
+      !waypoint &&
+      ['flank', 'advance', 'secure', 'baseFire', 'scout', 'overwatch'].includes(task)
+    ) {
+      const code = u.postGoal.code
+      const seal = this.network[s].policy.modes[code] === 'block'
+      mark = P(goal.x - F * (seal ? 4 : 1), goal.z + lane * 1.5)
+      avoid = 1.25
+      state = seal ? '节点封锁' : '预备队接应'
+      why = code + (seal ? ' · 警戒通路，阻断对方接网' : ' · 按指令前出支援')
+    }
     if (task !== 'rally') u.regroup = null
     u.endpoint =
       mark === u
@@ -1648,6 +1725,7 @@ export class Sim {
       c = this.command[s],
       o = this.orders[s],
       before = copy(u)
+    thinkMembers(this, u, dt)
     u.moving = false
     u.firing = this.t < u.flash
     u.posture = 'idle'
@@ -1660,9 +1738,14 @@ export class Sim {
     const busy =
       enemy || locked(u) || u.firing
         ? false
-        : u.role === 'supply'
-          ? canServe && resupply(this, u, dt)
-          : eligible && (canServe || u.carry || u.towId != null) && support(this, u, dt)
+        : (canServe && (runNodeWork(this, u, dt) || runWork(this, u, dt))) ||
+          (u.role === 'supply'
+            ? canServe && resupply(this, u, dt)
+            : eligible &&
+              !u.nodeJob &&
+              !u.constructId &&
+              (canServe || u.carry || u.towId != null) &&
+              support(this, u, dt))
     if (close) {
       u.posture = u.firing ? 'fire' : 'low'
       u.stuck = 0
@@ -1674,7 +1757,7 @@ export class Sim {
       if (u.action?.passive) mirror(this, u, null)
       if (this.t >= u.nextPlan || !u.endpoint) this.plan(u)
       if (this.tick % 5 === u.id % 5 || u.aimAt == null || this.t >= u.aimAt) {
-        const t = this.acquire(u)
+        const t = memberAim(this, u, this.acquire(u))
         u.targetId = t?.id || null
         u.aimAt = this.t + 0.58
       }
@@ -1684,8 +1767,8 @@ export class Sim {
         can &&
         this.t >= u.nextFire &&
         this.t >= u.cool &&
-        this.nav.los(u, t) &&
-        d(u, t) <= weapons[this.weapon(u, t)][0] &&
+        ((this.nav.los(u, t) && d(u, t) <= weapons[this.weapon(u, t)][0]) ||
+          memberSight(this, u, t, weapons[this.weapon(u, t)][0])) &&
         ((u.task !== 'retreat' && u.task !== 'seek') || d(u, t) < 9)
       if (u.role !== 'hq' && !u.service && (enemy || (u.task !== 'delay' && u.task !== 'retreat')))
         arm(this, u, enemy || t, ready)
@@ -1745,49 +1828,26 @@ export class Sim {
     u.morale = clamp(u.morale + dt * morale, 0.1, 0.99)
   }
   victory() {
-    for (const o of this.objectives) {
-      const power = [0, 0]
-      for (const u of this.units)
-        if (live(u) && d(o, u) <= B.objective.radius && u.role !== 'hq' && !supportRole(u) && !u.carry) {
-          const w = (u.role === 'apc' ? 2.6 : u.n) * (fighter(u) ? 1 : 0.48)
-          power[u.side] += w * (0.65 + 0.35 * u.morale) * (1 - 0.48 * u.suppression)
-        }
-      o.friendly = power[0]
-      o.enemy = power[1]
-      const diff = power[0] - power[1]
-      const gain = diff > 0.12 ? clamp(diff / 3, 0.24, 1) : diff < -0.12 ? -clamp(-diff / 4, 0.18, 1) : 0
-      o.progress = clamp(o.progress + (gain * dt) / B.objective.required)
-      if (o.progress > 0 && !o.began) {
-        o.began = true
-        this.log(0, '已进入' + o.name + ' · 保持局部兵力优势', 1)
-      }
-      if (o.progress >= 1 && !o.taken) {
-        o.taken = true
-        this.command[1].assess = 0
-        this.log(0, o.code + ' ' + o.name + '已控制 · 防备反击', 1)
-      }
-      if (o.progress < 0.52 && o.taken) {
-        o.taken = false
-        this.command[1].assess = 0
-        this.log(0, o.code + ' ' + o.name + '失守 · 重新评估主攻方向', 2)
-      }
-    }
     const forced = this.command[0].retreat != null && this.t - this.command[0].retreat > 18
     const count = this.objectives.filter((o) => o.taken).length
     const defeated = !this.units.some((u) => !u.side && active(u))
     const eliminated = !this.units.some((u) => u.side && active(u))
-    const clear = count === 3 || (eliminated && count >= 1)
+    const linked = this.network[0].online.length
+    const cut = linked === 2 && this.objectives.some((o) => !o.taken && o.blocked)
+    const clear = linked === 3 || cut || (eliminated && linked >= 1)
     if (forced || clear || defeated || this.t >= this.limit) {
       const win = !forced && clear
       const reason = forced
         ? '主动脱离 · 保存剩余战力'
-        : count === 3
-          ? '三个据点全部控制'
-          : win
-            ? '敌方作战分队已瓦解'
-            : defeated
-              ? '机动与火力分队失去战力'
-              : '行动超时 · 保持 ' + count + ' / 3 个据点'
+        : linked === 3
+          ? '三个功能节点全部接网'
+          : cut
+            ? '两处联网并封锁剩余节点'
+            : win
+              ? '敌方作战分队已瓦解'
+              : defeated
+                ? '机动与火力分队失去战力'
+                : '行动超时 · 保持 ' + count + ' / 3 个据点'
       this.result = { win, reason }
       this.log(-1, reason, 1)
     }
@@ -1801,6 +1861,8 @@ export class Sim {
     this.nav.update()
     this.deliver()
     updateSupport(this, dt)
+    updateNodes(this)
+    updateWorks(this)
     if (this.tick === 1 || this.tick % 5 === 0) {
       for (const s of [0, 1]) this.sense(s)
       coordinateTeams(this)

@@ -82,6 +82,7 @@ export const cards = Object.freeze(Object.fromEntries([
  card('back','背驮后送','背','有体力承受单人负重',2.4,2,.43,.38,1.29,'walk',false,1.13,.014,'foot','无法继续背负','drag',{maxFatigue:.73,pressure:.62}),
  card('shoulder','肩扛后送','扛','可独自抬起伤员',2.2,2,.49,.44,1.4,'walk',false,1.01,.016,'foot','肩部超负荷','drag',{maxFatigue:.69,pressure:.55}),
  card('stretcher','双人担架','担','两人可用，伤员已稳定',2.8,2,.33,.43,1.36,'walk',false,1.19,.009,'foot','失去搭档','rope',{people:2,maxFatigue:.8,pressure:.6}),
+ card('construct','构筑工事','筑','队伍到场、材料齐备、场地可施工',5,2,0,.58,1.05,'crouch',false,0,.006,'noise','停工避险','hide',{cost:'按类型与长度扣材料',pressure:.6,breaks:deliberate}),
  card('repair','工兵修复','修','有工兵和备件，目标可维修',5.5,2,0,.58,.89,'crouch',false,0,.004,'noise','修复尚未完成','hide',{...fine,role:'engineer',cost:'依维修对象扣备件'}),
  card('disarm','工兵排爆','排','工兵确认危险物',3.6,2,0,.12,.74,'crouch',false,0,.004,'marker','误触，区域封锁','reverse',{...fine,role:'engineer',pressure:.48,risk:.16}),
  card('tow','回收拖曳','牵','拖救车可用，已挂接目标',2.5,2,0,.86,1.33,'walk',false,.4,.001,'rut','陷车，请求工兵','rest',{role:'tow',cost:'拖救燃料'}),
@@ -166,7 +167,7 @@ function blocked(s, u, c, prepaid) {
   if (!prepaid && r.ammo && !(u.ammo >= r.ammo)) return '随身弹药不足'
   if (!prepaid && r.smoke && !(s.resources?.[u.side]?.smoke >= r.smoke)) return '烟幕库存不足'
   if (r.cover && !(u.cover >= r.cover)) return '缺少掩体'
-  if (r.trench && !inside(s.map?.trenches, u)) return '已离开战壕'
+  if (r.trench && !s.nav?.inTrench?.(u) && !inside(s.map?.trenches, u)) return '已离开战壕'
   return ''
 }
 function effort(s, u, c) {

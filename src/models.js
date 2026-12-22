@@ -654,7 +654,15 @@ function accessory(part) {
     a.cy(0xc8b99d, 0, 0.5, 0, 0.098, 0.11)
     a.b(0x863933, 0, 0.501, 0.091, 0.083, 0.081, 0.021)
   } else if (part === 'rope') a.cy(0xae9364, 0, 0.5, 0, 0.017, 1)
-  else if (part === 'tool') {
+  else if (part === 'spade') {
+    // The socket sits on the blade. Both hands use the same shaft transform.
+    a.cy(0x8c693e, 0, 0.43, 0, 0.018, 0.62)
+    a.cy(dark, 0, 0.163, 0, 0.025, 0.134)
+    a.b(steel, 0, 0.082, 0, 0.15, 0.16, 0.024)
+    a.b(0x363a33, 0, 0.012, 0.003, 0.127, 0.024, 0.028)
+    for (const i of [-1, 1]) a.beam(steel, 0.031 * i, 0.684, 0, 0.06 * i, 0.765, 0, 0.011)
+    a.b(black, 0, 0.765, 0, 0.158, 0.03, 0.032)
+  } else if (part === 'tool') {
     a.b(steel, 0, 0, 0, 0.037, 0.284, 0.026)
     a.b(steel, 0, 0.144, 0, 0.119, 0.048, 0.047)
   } else if (part === 'bag') {
@@ -799,6 +807,8 @@ export function buildModels(scene, quality = 1) {
       stretcher = carry === 'stretcher'
     const working = job && !patient && !carry,
       action = working ? sin(time * (workId === 'disarm' ? 4.1 : workId === 'inspect' ? 2.6 : 7.3)) : 0
+    const digging = working && workId === 'dig'
+    const scoop = digging ? 0.5 + 0.5 * cos(time * 4.2) : 0
     const smoke = motionId === 'smoke' && grip > 0
     // The hands stay on the same two rifle sockets throughout. Coil first,
     // then drive the stock past the shoulder in the last third of the swing.
@@ -816,7 +826,7 @@ export function buildModels(scene, quality = 1) {
     const mortar = support && role === 'mortar' && (!shoot || opt.indirect)
     const drone = support && role === 'fpv' && (!shoot || opt.indirect)
     const scout = support && role === 'scout' && !shoot && aim < 0.72
-    const launcher = role === 'at' && opt.heavyShot && shoot && opt.lead && !carry
+    const launcher = role === 'at' && opt.heavyShot && shoot && !carry
     const operating = mortar || drone || scout || launcher
     const crouch = clamp(Math.max(working ? 1 : 0, mortar ? 0.93 : 0, drag ? 0.71 : 0, low))
     const fall = opt.fall ?? 1
@@ -864,6 +874,11 @@ export function buildModels(scene, quality = 1) {
     if (striking) {
       tilt += 0.49 * load - 0.63 * thrust
       bend += 0.11 * thrust - 0.14 * load
+    }
+    if (digging) {
+      pitch += 0.27 - 0.36 * scoop
+      tilt -= 0.32 * scoop
+      hips.z += 0.049 * (1 - scoop)
     }
     if (prone > 0) tilt += 0.08 * shift * prone
     if (patient) {
@@ -1033,6 +1048,13 @@ export function buildModels(scene, quality = 1) {
     if (!patient) part('rifle', weapon, gunrot, kitRole + (detached ? 'Open' : ''))
     const held = (part, hand, q = Q()) =>
       draw(part, () => accessory(part), at(hand), facing.clone().multiply(q))
+    let spade, blade
+    if (digging) {
+      blade = V(-0.119 - 0.249 * scoop, 0.016 + 0.431 * scoop, 0.711 + 0.055 * sin(time * 4.2))
+      const top = V(0.147, 0.641 + 0.18 * scoop, 0.361)
+      spade = new T.Quaternion().setFromUnitVectors(UP, top.sub(blade).normalize())
+      held('spade', blade, spade)
+    }
     const socket = (x, y, z) => V(x, y, z).applyQuaternion(gunrot).add(weapon)
     for (let sign of [-1, 1]) {
       const shoulder = local(sign * 0.204, 0.438, 0.028)
@@ -1045,7 +1067,11 @@ export function buildModels(scene, quality = 1) {
       if (scout) hand = viewer.clone().add(V(sign * 0.092, -0.033, 0.006))
       if (!free && prone > 0)
         hand.lerp(V(0.23 * sign, 0.145, 0.647 - 0.18 * sign * shift), prone * walk * (sign < 0 ? 1 : 0.24))
-      if (working) {
+      if (digging) {
+        hand = V(0, sign === 1 ? 0.76 : 0.415, 0)
+          .applyQuaternion(spade)
+          .add(blade)
+      } else if (working) {
         const precise = workId === 'disarm'
         hand = V(
           (precise ? 0.115 : 0.173) * sign,
@@ -1105,7 +1131,7 @@ export function buildModels(scene, quality = 1) {
       link('upper', shoulder, elbow)
       link('fore', elbow, hand)
       part('hand', hand)
-      if (working && role === 'engineer' && sign === 1 && workId !== 'disarm' && workId !== 'inspect')
+      if (working && !digging && sign === 1 && (workId === 'construct' || workId === 'repair'))
         draw('tool', () => accessory('tool'), at(hand), facing.clone().multiply(Q(action * 0.394)))
     }
     if (patient) return
@@ -1249,7 +1275,7 @@ export function buildModels(scene, quality = 1) {
   // Cull the whole batch including shadows, casualties, linked equipment
   // and cable endpoints. Hidden poses are discarded to avoid interpolating
   // from old intelligence when a contact appears again.
-  function sync(sim, dt, visible = () => true) {
+  function sync(sim, dt, visible = () => true, personVisible = () => true) {
     const t = sim.t
     for (const m of batches.values()) m.count = 0
     const present = new Set()
@@ -1280,7 +1306,8 @@ export function buildModels(scene, quality = 1) {
       }
       if (falls.has(c.id)) continue
       const u = sim.units[c.source - 1]
-      const a = squads.get(c.source)?.members[u?.n]
+      const actors = squads.get(c.source)
+      const a = c.memberId != null ? actors?.byId?.get(c.memberId) : actors?.members[u?.n]
       if (a && Math.hypot(c.x - a.x, c.z - a.z) < 2.8) {
         falls.set(c.id, { x: a.x, z: a.z, yaw: a.yaw + PI, low: a.stance, prone: a.prone })
       }
@@ -1295,6 +1322,12 @@ export function buildModels(scene, quality = 1) {
       const members = poseSquad(squads, sim, u, dt, opponents.get(u.id))
       for (let i = 0; i < members.length; i++) {
         const a = members[i]
+        // A seen team centre does not reveal its second file behind a wall.
+        // Don't blend from a hidden pose when that individual reappears.
+        if (u.side && a.memberId != null && !personVisible(u, a)) {
+          squads.get(u.id).byId.delete(a.memberId)
+          continue
+        }
         figure(u.side, u.role, V(a.x, 0, a.z), a.yaw, {
           time: a.clock,
           step: a.phase,
@@ -1308,7 +1341,9 @@ export function buildModels(scene, quality = 1) {
           extra: i === 0 && u.cargo > 0,
           motion: a,
           indirect: t - (u.lastShot ?? -10) > 1,
-          heavyShot: u.role === 'at' && ['apc', 'tow', 'supply'].includes(sim.units[u.targetId - 1]?.role),
+          heavyShot:
+            u.role === 'at' &&
+            ['apc', 'tow', 'supply'].includes(sim.units[(u.lastShotTarget ?? u.targetId) - 1]?.role),
         })
       }
     }

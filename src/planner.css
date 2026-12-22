@@ -842,3 +842,211 @@
     font-size: 10px;
   }
 }
+
+/* Construction desk. The active map remains available while the list scrolls. */
+#planner #pnav button {
+  padding-inline: 3px;
+}
+#planner #pnav button[data-tool='tab/works'] {
+  color: #efc089;
+}
+#planner #pnav button[data-tool='tab/works'].on {
+  border-color: #efc089;
+  background: #efc0890e;
+}
+#planner .pobject span {
+  text-align: center;
+}
+#planner .pobject small {
+  display: block;
+  font-size: 10px;
+  margin-top: 3px;
+  white-space: normal;
+}
+#planner.engineering #groups {
+  display: none;
+}
+#planner.engineering #pcount {
+  display: inline;
+}
+#planner.engineering #pbar button[style] {
+  color: var(--swatch);
+  border-color: color-mix(in srgb, var(--swatch) 35%, transparent);
+}
+#planner.engineering #pbar button[style].on {
+  background: var(--swatch);
+  border-color: var(--swatch);
+  color: #10191e;
+}
+#planner.engineering #pcap {
+  min-height: 46px;
+  gap: 7px;
+}
+#planner.engineering #pcap button {
+  border: 1px solid var(--line);
+  font-size: 13px;
+  padding: 5px 14px;
+}
+#planner.engineering #pcap button:last-child {
+  background: #9fdfbc;
+  color: #0b2220;
+  font-weight: 700;
+}
+#pw-hint {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+#planner #pw-hint b {
+  color: #a6eacc;
+}
+#planner #pw-hint.bad span {
+  color: #ff9a88;
+}
+#pw-hint span {
+  margin-left: 12px;
+}
+.pw-stock,
+.pw-label {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  font-size: 13px;
+}
+.pw-stock small,
+.pw-label small {
+  margin-left: auto;
+}
+.pw-stock strong {
+  font: 700 20px var(--mono);
+  color: #efc089;
+}
+.pw-choice {
+  line-height: 1.55;
+  color: #afc1c4;
+  padding: 8px 9px;
+  margin: 8px 0 14px;
+  font-size: 12px;
+  border-left: 2px solid var(--swatch);
+  background: #aacada0a;
+}
+.pw-choice b {
+  color: var(--swatch);
+  padding-right: 4px;
+}
+.pw-label {
+  font-weight: bold;
+  padding-bottom: 7px;
+  border-bottom: 1px solid var(--line);
+}
+.pw-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  padding: 5px 0;
+  border-bottom: 1px solid var(--line);
+}
+.pw-row.focus {
+  background: #b8dfea0c;
+  box-shadow: inset 2px 0 var(--swatch);
+}
+#planner .pw-row button {
+  font-size: 12px;
+  padding: 4px 6px;
+}
+#planner .pw-row button + button {
+  border: 1px solid var(--line);
+}
+#planner .pw-row button:first-child {
+  align-items: flex-start;
+  flex-direction: column;
+  white-space: normal;
+  line-height: 1.36;
+}
+#planner .pw-row button b {
+  margin-left: 4px;
+  color: var(--swatch);
+}
+#planner .pw-row p {
+  margin: 2px 5px 3px;
+  grid-column: 1 / -1;
+  color: #d4b18d;
+}
+#planner .pw-empty {
+  text-align: center;
+  padding: 9px;
+  border: 1px dashed var(--line);
+  background: #bddfff04;
+}
+@media (max-width: 1060px), (max-height: 600px) {
+  #planner.engineering #pcap {
+    min-height: 42px;
+    padding-top: 3px;
+    gap: 4px;
+  }
+  #planner.engineering #pcap button {
+    font-size: 12px;
+    min-height: 34px;
+    padding: 3px 7px;
+  }
+  #pw-hint {
+    font-size: 11px;
+    line-height: 1.4;
+  }
+  #pw-hint span {
+    display: block;
+    margin-left: 0;
+  }
+  #planner .pw-row small {
+    font-size: 11px;
+  }
+  .pw-choice {
+    margin: 5px 0 7px;
+    padding: 5px 6px;
+  }
+}
+@media (min-width: 600px) and (max-width: 800px) {
+  .theaterbar button {
+    padding-inline: 8px;
+    font-size: 13px;
+  }
+  .theaterbar small {
+    margin-right: 2px;
+  }
+}
+@media (max-width: 599px) {
+  .theaterbar {
+    flex-wrap: wrap;
+  }
+  .theaterbar > div {
+    flex: auto;
+  }
+  .theaterbar button {
+    flex: 1;
+    padding-inline: 4px;
+  }
+}
+@media (max-width: 360px), (max-height: 600px) and (max-width: 602px) {
+  #planner #pnav button {
+    font-size: 11px;
+    padding-inline: 1px;
+  }
+  #planner .pobject button {
+    white-space: normal;
+    text-align: center;
+  }
+  #planner .pobject span {
+    font-size: 11px;
+  }
+  #planner .pw-stock small,
+  #planner .pw-label small {
+    font-size: 11px;
+  }
+  #planner.engineering #pcap button {
+    padding-inline: 5px;
+  }
+  #planner #pw-hint {
+    font-size: 10px;
+  }
+}

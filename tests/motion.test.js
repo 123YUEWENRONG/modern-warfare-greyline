@@ -7,6 +7,7 @@ import { cards } from '../src/atoms.js'
 import { poseSquad } from '../src/motion.js'
 import { buildModels } from '../src/models.js'
 import { World } from '../src/world.js'
+import { memberRoster } from '../src/actionsUI.js'
 
 const group = (more = {}) => ({ id: 3, side: 0, n: 4, x: 0, z: 0, yaw: 0, role: 'rifle', ...more })
 const dist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z)
@@ -365,4 +366,140 @@ test('Equipment audio is local, friendly, rate limited and distinct from fire ca
     player.event({ type: 'shot', burst })
     assert.equal(sounds.length, n)
   }
+})
+
+function individuals(n = 4) {
+  return Array.from({ length: n }, (_, slot) => ({
+    slot,
+    id: 101 + slot,
+    name: '尖刀·0' + (slot + 1),
+    x: slot - 1.5,
+    z: 0,
+    yaw: 0,
+    hp: 100,
+    mode: 'guard',
+    state: '交替掩护',
+    reason: '同伴机动',
+    ammo: 4,
+    cover: 0.5,
+    morale: 0.84,
+    suppression: 0,
+    fatigue: 0.1,
+  }))
+}
+
+test('单兵使用本人站位、朝向与后坐。伤亡后幸存者保留各自步态', () => {
+  const members = individuals()
+  const u = group({ members, firing: true, lastShot: 1, action: { id: 'bound' } })
+  const cache = new Map(),
+    s = { t: 1 }
+  Object.assign(members[0], { mode: 'bound', moving: true })
+  Object.assign(members[1], { mode: 'seek', posture: 'crawl', suppression: 0.75 })
+  Object.assign(members[2], { mode: 'fire', posture: 'fire', lastShot: s.t, firing: true, yaw: 1.53 })
+  const first = walk(s, u, cache)
+  assert.deepEqual(
+    first.map((a) => a.shoot),
+    [false, false, true, false],
+  )
+  assert.equal(first[2].yaw, 1.53)
+  assert.ok(first[1].prone > 0.9 && first[0].prone < 0.1)
+  assert.deepEqual(
+    first.map((a) => a.x),
+    members.map((m) => m.x),
+  )
+  const survivor = first[2]
+  members[1].hp = 0
+  u.n--
+  const after = walk(s, u, cache)
+  assert.strictEqual(after[1], survivor)
+  assert.deepEqual(
+    after.map((a) => a.memberId),
+    [101, 103, 104],
+  )
+  assert(!cache.get(u.id).byId.has(102))
+})
+
+test('单兵战争迷雾遮住同组掩体后的队员，近旁伤亡从原编号的位置倒下', () => {
+  const scene = new T.Scene(),
+    models = buildModels(scene, 0)
+  const members = individuals()
+  const u = group({ id: 1, side: 1, members })
+  const s = { units: [u], casualties: [], t: 0 }
+  const mesh = (name) => scene.children[0].children.find((v) => v.name === name)
+  models.sync(
+    s,
+    0.1,
+    () => true,
+    (v, a) => a.x < 0,
+  )
+  assert.equal(mesh('hand').count, 4)
+  assert.equal(mesh('occlusion').count, 2)
+  models.sync(s, 0.1)
+  assert.equal(mesh('hand').count, 8)
+  members[1].hp = 0
+  u.n--
+  s.casualties.push({ source: 1, id: 1001, memberId: members[1].id, side: 1, x: -0.5, z: 0, at: 0.1 })
+  s.t = 0.11
+  models.sync(s, 0.01)
+  const m = new T.Matrix4()
+  mesh('body1patient').getMatrixAt(0, m)
+  assert.ok(Math.abs(m.elements[12] + 0.5) < 0.08)
+  assert.equal(mesh('hand').count, 8)
+  models.dispose()
+})
+
+test('堑壕作业中双手和工兵铲同轴，搭档保持警戒，停止作业会放下工具', () => {
+  const scene = new T.Scene(),
+    models = buildModels(scene, 0)
+  const members = individuals(2)
+  members[0].mode = 'work'
+  const u = group({
+    id: 1,
+    n: 2,
+    members,
+    role: 'engineer',
+    job: 'construct',
+    constructKind: 'trench',
+    work: 0.4,
+    action: { id: 'construct' },
+  })
+  const s = { units: [u], casualties: [], t: 0 }
+  const mesh = (name) => scene.children[0].children.find((v) => v.name === name)
+  const at = (name, i, y) => {
+    const m = new T.Matrix4()
+    mesh(name).getMatrixAt(i, m)
+    return new T.Vector3(0, y, 0).applyMatrix4(m)
+  }
+  const heights = []
+  for (let k = 0; k <= 16; k++) {
+    s.t += 0.1
+    models.sync(s, 0.1)
+    assert.equal(mesh('spade').count, 1)
+    assert.ok(at('hand', 0, 0).distanceTo(at('spade', 0, 0.415)) < 0.001)
+    assert.ok(at('hand', 1, 0).distanceTo(at('spade', 0, 0.76)) < 0.001)
+    heights.push(at('spade', 0, 0).y)
+  }
+  assert(Math.max(...heights) - Math.min(...heights) > 0.38)
+  u.job = null
+  u.action = null
+  models.sync(s, 0.1)
+  assert.equal(mesh('spade').count, 0)
+  models.dispose()
+})
+
+test('单兵状态只显示我方，目标类型需指挥官已确认，支持按编号查询行动记录', () => {
+  const members = individuals(2)
+  members[0].targetId = 2
+  const s = {
+    units: [
+      group({ members, name: '尖刀', id: 1, n: 2 }),
+      group({ id: 2, n: 1, side: 1, name: '敌营', role: 'apc', members: individuals(1) }),
+    ],
+    events: [{ uid: 1, memberId: 101, side: 0 }],
+  }
+  assert(!memberRoster(s, 0).includes('敌营'))
+  const card = memberRoster(s, 1)
+  assert(card.includes('尖刀·02') && card.includes('交替掩护') && card.includes('history/101'))
+  assert(!card.includes('观察步战车'))
+  assert(memberRoster(s, 1, [{ id: 2, role: 'apc' }]).includes('观察步战车'))
 })

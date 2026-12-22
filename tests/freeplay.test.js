@@ -5,7 +5,7 @@ import { corners, movedPlan } from '../src/planner.js'
 import { defaultPlan } from '../src/orders.js'
 
 test('所有六种顺序均先攻选定目标，下一站遵循优先顺序，守军开局在场', () => {
-  for (const theater of ['village', 'river'])
+  for (const theater of ['village', 'river', 'quarry'])
     for (const sequence of ['ABC', 'ACB', 'BAC', 'BCA', 'CAB', 'CBA']) {
       const s = new Sim({ theater, sequence })
       const initial = s.units.length

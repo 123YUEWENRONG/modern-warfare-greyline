@@ -1,3 +1,4 @@
+import { netDefense } from './works.js'
 // Reactions use only published marks, local sight and the game clock.
 // Smoke inventory is checked again at release. Wind can open a gap later.
 import { begin, cancel, event } from './atoms.js'
@@ -174,6 +175,7 @@ export function react(s) {
 }
 export function resolveImpact(s, a) {
   if (a.type === 'fpv') {
+    if (netDefense(s, a)) return
     const side = 1 - a.origin.side
     const screen = s.smokes.some((q) => dist(q, a.p) < q.r)
     const relay = s.units.find((u) => live(u) && u.side === side && u.role === 'hq' && u.deployed && u.hp > 40)

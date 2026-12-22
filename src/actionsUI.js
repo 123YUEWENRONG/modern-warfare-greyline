@@ -43,7 +43,8 @@ const button = (act, body, cls = '', attr = '') =>
 const badge = (e) => `<span class="ax-badge ax-${e.kind}">${labels[e.kind] || '记录'}</span>`
 const reason = (e) => [e.reason, e.result].filter(Boolean).join(' → ')
 const signer = (e) => human(e.name || '指挥所')
-const ticker = (e) => signer(e) + ' · ' + human(e.title)
+const ticker = (e) =>
+  (e.memberId && e.title?.startsWith(e.name + '·') ? '' : signer(e) + ' · ') + human(e.title)
 const details = (rows) =>
   `<dl>${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${human(v)}</dd></div>`).join('')}</dl>`
 const weather = (s) =>
@@ -210,6 +211,75 @@ function cardView(id) {
    ])}
    <p>执行时长和实际代价受地形、天气与小队状态影响。</p></div>`
 }
+// Only local state appears here. A contact ID is private until the observer
+// view confirms it. Never use a raw target object or guess its position.
+export function memberRoster(s, uid, known = []) {
+  const u = s.units.find((v) => !v.side && v.id === uid)
+  const groups = s.units.filter((v) => !v.side && v.members?.length)
+  if (!u?.members?.length) {
+    const strength = groups.reduce((n, g) => n + g.n, 0)
+    return `<div class="ax-cap">我方单兵<small>${strength} 人可行动</small></div>
+   <p>${u ? '当前单位为车辆或节点。' : ''}选择步兵分队，查看每名队员的行动与状态。</p>
+   <div class="ax-files">${groups
+     .map((v) =>
+       button(
+         'squad/' + v.id,
+         `<b>${human(v.name)}</b> <span>${human(names[v.role])}</span><small>${v.n} / ${v.members.length}</small>${icon('chevron', 13)}`,
+         v.n ? '' : 'ax-out',
+       ),
+     )
+     .join('')}</div>`
+  }
+  const detail = (m) => {
+    const down = m.hp <= 0
+    const c = down && s.casualties?.find((c) => c.source === u.id && c.memberId === m.id)
+    const role = c?.dead
+      ? '阵亡'
+      : c?.evacuated
+        ? '完成后送'
+        : c?.carrierId
+          ? '后送中'
+          : c?.stable
+            ? '待转运'
+            : down
+              ? '等待救护'
+              : m.state
+    const contact = !down && m.targetId && known.find((e) => e.id === m.targetId)
+    const report = contact ? ' · 观察' + human(names[contact.role] || '目标') : ''
+    const condition = m.suppression > 0.54 || m.fatigue > 0.8 || m.hp <= 38
+    const status = down ? (c?.dead ? '阵亡' : '失能') : poses[m.posture] || '警戒'
+    const text = down
+      ? c?.dead || c?.evacuated
+        ? ''
+        : c?.stable
+          ? '已止血'
+          : c?.compress
+            ? '已加压包扎'
+            : '需要止血'
+      : human(m.reason) + report
+    const hasLog = s.events?.some((e) => e.side === 0 && e.uid === u.id && e.memberId === m.id)
+    return `<article class="ax-person ${down ? 'ax-out' : condition ? 'ax-risk' : ''}">
+   <div><strong>${human(m.name)}</strong><b>${human(role)}</b>${hasLog ? button('history/' + m.id, '记录' + icon('chevron', 12), 'ax-history', 'aria-label="' + human(m.name) + ' 个人记录"') : '<small>' + status + '</small>'}</div>
+   ${text ? '<p>' + text + '</p>' : ''}
+   ${
+     down
+       ? ''
+       : `<div class="ax-vitals">${[
+           ['生命', Math.ceil(m.hp)],
+           ['余弹', m.ammo],
+           ['士气', pct(m.morale)],
+           ['疲劳', pct(m.fatigue)],
+           ['压制', pct(m.suppression)],
+         ]
+           .map(([label, v]) => '<span>' + label + '<b>' + v + '</b></span>')
+           .join('')}</div>`
+   }
+   </article>`
+  }
+  return `<div class="ax-cap">${human(u.name)} · ${human(names[u.role])}<small>${u.n} / ${u.members.length} 人可行动</small></div>
+   ${u.members.map(detail).join('')}
+   ${button('squad/0', '全部步兵分队', 'ax-rosterback')}`
+}
 function diagnostics(s, uid) {
   const unit = s.units.find((u) => u.id === uid && u.side === 0),
     board = s.board?.[0]
@@ -222,6 +292,7 @@ function diagnostics(s, uid) {
     <h3>${human(card?.name || unit.state)}　<small>${human(unit.tier || '准备')}</small></h3>
     ${a ? meter(a.progress || 0, 'cyan') + `<p>${grip(a.hands)} · ${a.fire ? '允许射击' : '限制射击'} · ${pct(a.progress)} ${a.passive ? '' : ' / ' + a.duration.toFixed(1) + ' 秒'}</p>` : ''}
     <p>${human(a?.reason || unit.reason)} ${human(kit)}</p>
+    ${unit.members?.length ? button('tab/members', icon('army', 15) + '单兵状态　' + unit.n + ' / ' + unit.members.length + icon('chevron', 14), 'ax-rosterback') : ''}
     ${d ? `<div class="ax-cap">${human(d.name)} <small>操典评分 ${Math.round(d.score)}</small></div><p>${human(d.reason)}</p>` : ''}
     ${details([
       ['链路 / 士气', pct(unit.link) + ' / ' + pct(unit.morale)],
@@ -410,7 +481,7 @@ export function openInspector(app, uid = 0) {
   function right() {
     const tools = recap
       ? { detail: '动作链', spec: '规格卡' }
-      : { detail: '动作链', status: '状态', intel: '线索', spec: '规格卡' }
+      : { detail: '动作链', status: '状态', members: '单兵', intel: '线索', spec: '规格卡' }
     $('#ax-sub').innerHTML = Object.entries(tools)
       .map(([key, name]) => button('tab/' + key, name, tab === key ? 'ax-on' : ''))
       .join('')
@@ -418,11 +489,13 @@ export function openInspector(app, uid = 0) {
     info.innerHTML =
       tab === 'spec'
         ? cardView(cardId)
-        : tab === 'intel'
-          ? intel(s)
-          : tab === 'status'
-            ? diagnostics(s, owner ? +owner.slice(2) : 0)
-            : detail()
+        : tab === 'members'
+          ? memberRoster(s, owner ? +owner.slice(2) : 0, app.b?.world?.known)
+          : tab === 'intel'
+            ? intel(s)
+            : tab === 'status'
+              ? diagnostics(s, owner ? +owner.slice(2) : 0)
+              : detail()
     info.scrollTop = 0
   }
   root.onclick = (e) => {
@@ -452,6 +525,22 @@ export function openInspector(app, uid = 0) {
       tab = val
       if (tab === 'spec' && cards[rows[selected]?.atom]) cardId = rows[selected].atom
       right()
+    } else if (action === 'history') {
+      const team = s.units.find((v) => !v.side && v.id === +owner.slice(2))
+      const m = team?.members?.find((q) => q.id === +val)
+      if (!m) return
+      $('#ax-search').value = m.name
+      query = m.name.toLowerCase()
+      cat = 'all'
+      tab = 'detail'
+      refresh()
+    } else if (action === 'squad') {
+      owner = +val ? '0-' + val : ''
+      $('#ax-search').value = query = ''
+      cat = 'all'
+      tab = 'members'
+      roster()
+      refresh()
     } else if (action === 'unit') {
       owner = '0-' + val
       tab = 'status'
@@ -490,7 +579,7 @@ export function openInspector(app, uid = 0) {
       owner = ''
       roster()
     } else return
-    tab = recap ? 'detail' : owner ? 'status' : 'detail'
+    tab = recap ? 'detail' : tab === 'members' ? 'members' : owner ? 'status' : 'detail'
     refresh()
   }
   $('#ax-search').oninput = (e) => {

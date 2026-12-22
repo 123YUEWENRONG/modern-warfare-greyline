@@ -1,3 +1,4 @@
+import { nodeStatus } from './nodeUI.js'
 import { cards } from './atoms.js'
 import { traceNames } from './traces.js'
 import { clamp, dist, live } from './world.js'
@@ -253,9 +254,20 @@ export function plot(b) {
     }
   }
 
+  // Draw only established friendly connections. The opponent's current
+  // logistics and assignment state must remain hidden, even on this layer.
+  if (sheet === 'link') {
+    const linked = goals.filter((o) => o.online)
+    for (const [i, o] of linked.entries())
+      for (const v of [s.bases?.[0], ...linked.slice(i + 1)]) {
+        if (!v) continue
+        const path = [pr(o, 0.2), pr(v, 0.2)]
+        line(path, ink, 3.1)
+        line(path, '#7ee8bf', 1.5, [7, 4])
+      }
+  }
   for (const obj of goals) {
-    const progress = clamp(obj.progress || 0, 0, 1),
-      col = obj.taken || progress >= 0.999 ? blue : gold
+    const col = obj.blocked ? '#e2adff' : obj.online ? '#7ee8bf' : obj.taken ? blue : gold
     disc(obj, 9, col + 'c8', 1.4, col + '0b', [8, 5])
     disc(obj, 1.05, col, 1.7)
     const a = pr(obj),
@@ -280,16 +292,12 @@ export function plot(b) {
     c.textAlign = 'center'
     c.font = 'bold ' + (compact ? 13 : 15) + 'px monospace'
     c.fillText(obj.code || 'A', ax, ay + 0.5)
-    const bar = compact ? 32 : 48
-    c.fillRect(ax - bar / 2 - 1, ay + size + 5, bar + 2, 5)
-    c.fillStyle = blue
-    c.fillRect(ax - bar / 2, ay + size + 6, bar * progress, 3)
-    if (w.zoom < (compact ? 60 : 116)) {
-      booked.push({ x: ax, y: ay - size - 15, flag: progress > 0 && progress < 1 ? 76 : 53 })
+    if (w.zoom < (compact ? 60 : 116) || sheet === 'link') {
+      booked.push({ x: ax, y: ay - size - 15, flag: compact ? 40 : 77 })
       label(
         ax,
         ay - size - 15,
-        obj.name + (progress > 0 && progress < 1 ? '  ' + pct(progress) : ''),
+        (compact ? '' : obj.name + '  ') + (obj.label || '') + ' · ' + nodeStatus(obj),
         col,
         compact ? 10 : 12,
       )

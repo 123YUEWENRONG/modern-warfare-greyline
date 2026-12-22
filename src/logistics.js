@@ -1,3 +1,4 @@
+import { serviceBase } from './nodes.js'
 // The depot owns the reserve stock. A lorry takes a finite manifest on dispatch,
 // then physically moves and unloads. A disabled vehicle retains its remaining cargo.
 import { unsafeHandoff } from './contact.js'
@@ -52,7 +53,7 @@ export function hasSupply(s, u) {
 }
 export function resupply(s, v, dt) {
   const side = v.side,
-    base = s.bases[side],
+    base = serviceBase(s, v, 'depot'),
     r = s.resources[side],
     st = s.stats[side],
     depot = range(v, base) < 6
@@ -111,7 +112,8 @@ export function resupply(s, v, dt) {
     // Approach from behind. Narrow cover sometimes requires the runner to close a short final gap.
     const q = load ? base : s.nav.free({ x: target.x + (d > 10 ? (side ? 3 : -3) : 0), z: target.z }, 1.55)
     v.endpoint = q
-    if (!v.servicing) s.nav.move(v, q, 4.6, dt)
+    if (!v.servicing)
+      s.nav.move(v, q, s.network?.[side]?.depot && s.network[side].routes.length ? 5.1 : 4.6, dt)
     return true
   }
   // Only hand over stock in a safe window. Dispatch is still allowed so
@@ -140,7 +142,7 @@ export function resupply(s, v, dt) {
   v.reason = '交接弹药与燃料 · ' + target.name
   v.path = []
   v.endpoint = { x: v.x, z: v.z }
-  v.transfer += dt / 1.8
+  v.transfer += dt / (s.network?.[side]?.depot ? 1.28 : 1.8)
   if (v.transfer < 1) return true
   const ammo = Math.min(v.supplyAmmo, Math.max(0, target.maxAmmo - target.ammo))
   const fuel = lowFuel(target) ? Math.min(v.supplyFuel, Math.floor(6 - target.fuel)) : 0

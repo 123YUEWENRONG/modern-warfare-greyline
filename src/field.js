@@ -1,3 +1,4 @@
+import { memberSight } from './individuals.js'
 // Tactical actions share the fixed simulation clock. An animation can show a
 // pending action, but only a completed action may change weapon or radio state.
 import { begin, advance, cancel, event, cards } from './atoms.js'
@@ -138,8 +139,8 @@ export function tickAction(s, u, dt) {
           valid(t) &&
           t.side !== u.side &&
           u.suppression < 0.86 &&
-          s.nav.los(u, t) &&
-          dist(u, t) <= weapons[s.weapon(u, t)][0] &&
+          ((s.nav.los(u, t) && dist(u, t) <= weapons[s.weapon(u, t)][0]) ||
+            memberSight(s, u, t, weapons[s.weapon(u, t)][0])) &&
           (u.seen.includes(t.id) ||
             (u.link > 0.48 &&
               s.intel[u.side].some((e) => e.id === t.id && e.confidence > 0.67 && s.t - e.time < 1.25))) &&
@@ -371,9 +372,9 @@ export function posture(s, u, move) {
   }
   let id
   if (move) {
-    const trench = s.map.trenches.some(
-      (o) => Math.abs(o.x - u.x) <= o.w * 0.5 && Math.abs(o.z - u.z) <= o.d * 0.5,
-    )
+    const trench =
+      s.nav.inTrench?.(u) ||
+      s.map.trenches.some((o) => Math.abs(o.x - u.x) <= o.w * 0.5 && Math.abs(o.z - u.z) <= o.d * 0.5)
     if (u.suppression > 0.68) id = 'lowCrawl'
     else if (trench) id = 'trench'
     else if (

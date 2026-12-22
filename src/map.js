@@ -1,5 +1,7 @@
+import { quarry } from './quarry.js'
 // Metres, x east and z south. Shared between the renderer and the offline simulation.
 export function makeMap(stage = 0, theater = 'village') {
+  if (theater === 'quarry') return quarry(stage)
   const obstacles = [],
     craters = [],
     trenches = [],

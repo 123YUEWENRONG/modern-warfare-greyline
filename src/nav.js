@@ -10,6 +10,29 @@ const X = 82,
   tileRows = Math.ceil(H / 8)
 const clamp = (n, a, b) => Math.max(a, Math.min(n, b))
 const sq = (n) => n * n
+// Oriented segments use the same projection in the cost grid and in motion.
+// Taking the axis-aligned bounding rectangle would block diagonal crossings.
+function workGap(w, x, z) {
+  const a = w.tx - w.x,
+    b = w.tz - w.z
+  const t = clamp(((x - w.x) * a + (z - w.z) * b) / (a * a + b * b || 1), 0, 1)
+  return Math.sqrt(sq(x - w.x - t * a) + sq(z - w.z - t * b))
+}
+function crossesWork(w, a, b, r) {
+  const dx = b.x - a.x,
+    dz = b.z - a.z
+  const vx = w.tx - w.x,
+    vz = w.tz - w.z
+  const den = dx * vz - dz * vx
+  if (den) {
+    const t = ((w.x - a.x) * vz - (w.z - a.z) * vx) / den
+    const u = ((w.x - a.x) * dz - (w.z - a.z) * dx) / den
+    if (t >= 0 && t <= 1 && u >= 0 && u <= 1) return true
+  }
+  if (workGap(w, a.x, a.z) <= r || workGap(w, b.x, b.z) <= r) return true
+  const q = { x: a.x, z: a.z, tx: b.x, tz: b.z }
+  return workGap(q, w.x, w.z) <= r || workGap(q, w.tx, w.tz) <= r
+}
 const receiving = (u) => Math.min(u.link ?? 1, u.radioQuality ?? 1) >= navigation.deconfliction.link
 const cell = (x, z) => clamp(Math.round(x) + X, 0, W - 1) + W * clamp(Math.round(z) + Z, 0, H - 1)
 const px = (i) => (i % W) - X,
@@ -155,7 +178,9 @@ export class Nav {
       '|' +
       wrecks.map((u) => [u.id, u.x, u.z].join()).join('|') +
       '|' +
-      (s.craters?.length || 0)
+      (s.craters?.length || 0) +
+      '|' +
+      (s.workRevision || 0)
     if (signature !== this.signature) {
       this.signature = signature
       this.rebuild(wrecks)
@@ -278,6 +303,37 @@ export class Nav {
       box({ x: o.x, z: o.z, w: o.w + 10, d: o.d + 10 }, (i, x, z) => {
         this.clearance[i] = Math.min(this.clearance[i], gap(x, z, o))
       })
+    // Side-specific path fields change on a report. Physical barriers and
+    // completed cover also affect units that walk up to them without a radio.
+    this.works = (this.sim.works || []).filter((w) => w.status === 'done')
+    this.barriers = this.works.filter((w) => w.kind === 'barrier')
+    this.trenches = this.works.filter((w) => w.kind === 'trench')
+    this.walls = this.works.filter((w) => w.kind === 'wall')
+    this.routesBySide = [0, 1, null].map((side) => {
+      const barriers = this.barriers.filter((w) => side == null || w.side === side || w.known?.[side])
+      const clearance = barriers.length ? this.clearance.slice() : this.clearance
+      const surface = this.trenches.length ? this.surface.slice() : this.surface
+      const stamp = (w, visit) =>
+        box(
+          {
+            x: (w.x + w.tx) * 0.5,
+            z: (w.z + w.tz) * 0.5,
+            w: Math.abs(w.tx - w.x) + 10,
+            d: Math.abs(w.tz - w.z) + 10,
+          },
+          (i, x, z) => visit(i, workGap(w, x, z)),
+        )
+      for (const w of barriers)
+        stamp(w, (i, r) => {
+          clearance[i] = Math.min(clearance[i], r - 0.65)
+        })
+      for (const w of this.trenches)
+        if (side == null || w.side === side || w.known?.[side])
+          stamp(w, (i, r) => {
+            if (r <= 1.1) surface[i] = 3
+          })
+      return { barriers, clearance, surface }
+    })
     // A riverbank constrains movement but offers no hard cover or occlusion.
     this.shelter = this.protection.slice()
     for (const o of this.geometry) {
@@ -309,7 +365,13 @@ export class Nav {
       ? this.nearby[((x + X) >> 3) + tileCols * ((z + Z) >> 3)]
       : this.geometry
   }
-  clear(a, b, r = 0.33) {
+  inTrench(p) {
+    return this.trenches.some((w) => workGap(w, p.x, p.z) <= 1.1)
+  }
+  clear(a, b, r = 0.33, side) {
+    if (r >= 1.4) {
+      for (const w of this.routesBySide[side ?? 2].barriers) if (crossesWork(w, a, b, r + 0.65)) return false
+    }
     if (Math.abs(b.x) > X - r || Math.abs(b.z) > Z - r) return false
     const x = a.x,
       z = a.z,
@@ -322,6 +384,12 @@ export class Nav {
   cover(p, threat) {
     const i = cell(p.x, p.z)
     let score = this.protection[i]
+    for (const w of this.walls) {
+      const g = workGap(w, p.x, p.z)
+      if (g <= 2.75 && (!threat || crossesWork(w, p, threat, 0.45)))
+        score = Math.max(score, 0.81 - Math.max(0, g - 0.8) * 0.17)
+    }
+    if (this.inTrench(p)) score = Math.max(score, 0.77)
     for (const o of this.local(p.x, p.z)) {
       if (o.kind === 'water') continue
       const g = gap(p.x, p.z, o)
@@ -339,9 +407,10 @@ export class Nav {
     return Math.min(1, score + 0.1 * this.obscured[i])
   }
   // Project a deployment, destination or casualty location onto legal ground.
-  free(p, r = 0.5) {
+  free(p, r = 0.5, side) {
+    const clearance = r >= 1.4 ? this.routesBySide[side ?? 2].clearance : this.clearance
     const q = { x: clamp(p.x, r - X, X - r), z: clamp(p.z, r - Z, Z - r) }
-    if (this.clear(q, q, r)) return q
+    if (this.clear(q, q, r, side)) return q
     // Snap to the nearest clear cell. Expand only when projecting deep into a
     // structure or river. A ball inside the searched box proves optimality.
     let d = Infinity,
@@ -355,7 +424,7 @@ export class Nav {
         const dz = sq(z - q.z)
         if (dz > d) continue
         for (let x = left, i = cell(left, z); x <= right; x++, i++) {
-          if (this.clearance[i] <= r) continue
+          if (clearance[i] <= r) continue
           const v = sq(x - q.x) + dz
           if (v < d || (v === d && (z < best.z || (z === best.z && x < best.x)))) {
             d = v
@@ -369,6 +438,7 @@ export class Nav {
   }
   seek(u, goal, threat, range = 5) {
     const r = radius(u) + 0.03
+    const clearance = vehicle(u) ? this.routesBySide[u.side ?? 2].clearance : this.clearance
     let score = -Infinity,
       best
     const occ = this.traffic[u.side] || this.traffic[0],
@@ -376,10 +446,10 @@ export class Nav {
     const evidence = receiving(u) ? this.evidence[u.side ?? 0] : null
     const span = Math.max(1, range)
     disc(goal, span, (i, t) => {
-      if (this.clearance[i] < r) return
+      if (clearance[i] < r) return
       const p = pt(i),
         walk = Math.sqrt(dist2(u, p))
-      const clear = walk > span * 2 || this.clear(u, p, r)
+      const clear = walk > span * 2 || this.clear(u, p, r, u.side)
       const stopping = !!threat && (u.suppression || 0) > 0.45
       const exposed = threat && this.los(p, threat)
       const gain =
@@ -395,7 +465,7 @@ export class Nav {
         best = p
       }
     })
-    return best || this.free(goal, r)
+    return best || this.free(goal, r, u.side)
   }
   cost(x, z, side = 0) {
     const i = cell(x, z)
@@ -408,15 +478,16 @@ export class Nav {
       0.97,
     )
   }
-  anchor(p, r, requireLine = true) {
+  anchor(p, r, requireLine = true, side) {
+    const clearance = r >= 1.4 ? this.routesBySide[side ?? 2].clearance : this.clearance
     const inset = r + margin(r)
     let best = -1,
       d = Infinity
     for (const size of [2, 6, 16]) {
       box({ x: p.x, z: p.z, w: size * 2, d: size * 2 }, (i, x, z) => {
-        if (this.clearance[i] <= inset) return
+        if (clearance[i] <= inset) return
         const v = sq(x - p.x) + sq(z - p.z)
-        if (v >= d || (requireLine && !this.clear(p, { x, z }, r))) return
+        if (v >= d || (requireLine && !this.clear(p, { x, z }, r, side))) return
         d = v
         best = i
       })
@@ -428,10 +499,10 @@ export class Nav {
   // movement profile, changes of heading and formation spacing. No unsafe straight
   // fallback when a destroyed vehicle blocks the only exit.
   plan(u, goal, r = radius(u), previewStyle) {
-    const end = this.free(goal, r + 0.02)
-    if (dist2(u, end) < 11 && this.clear(u, end, r)) return [end]
-    const start = this.anchor(u, r),
-      last = this.anchor(end, r)
+    const end = this.free(goal, r + 0.02, u.side)
+    if (dist2(u, end) < 11 && this.clear(u, end, r, u.side)) return [end]
+    const start = this.anchor(u, r, true, u.side),
+      last = this.anchor(end, r, true, u.side)
     if (start < 0 || last < 0) return []
     const side = u.side === 1 ? 1 : 0,
       order = this.sim.orders?.[side],
@@ -454,7 +525,9 @@ export class Nav {
     const heat = this.heat[side],
       evidence = receiving(u) ? this.evidence[side] : null,
       traffic = this.traffic[side]
-    const { open, g, parent, clearance } = this
+    const { open, g, parent } = this
+    const fields = this.routesBySide[side]
+    const clearance = armor ? fields.clearance : this.clearance
     const inset = r + margin(r)
     const destX = px(last),
       destZ = pz(last)
@@ -487,7 +560,7 @@ export class Nav {
         const crowd = traffic[j] * (evac ? 0.18 : 0.33)
         const turn = parent[i] >= 0 && i - parent[i] !== dirs[k] ? steer : 0
         const total =
-          g[i] + (terrain[this.surface[j]] + soft + narrow + crowd) * (k >= 4 ? Math.SQRT2 : 1) + turn
+          g[i] + (terrain[fields.surface[j]] + soft + narrow + crowd) * (k >= 4 ? Math.SQRT2 : 1) + turn
         if (open.pos[j] !== -1 && total >= g[j]) continue
         g[j] = total
         parent[j] = i
@@ -507,7 +580,7 @@ export class Nav {
     let cursor = u
     for (let i = 0; i < raw.length; ) {
       let j = Math.min(raw.length - 1, i + (armor ? 5 : 3))
-      while (j >= i && !this.clear(cursor, raw[j], r)) j--
+      while (j >= i && !this.clear(cursor, raw[j], r, u.side)) j--
       if (j < i) break
       cursor = raw[j]
       if (!route.length || dist2(route.at(-1), cursor) > 0.0001) route.push(cursor)
@@ -520,6 +593,17 @@ export class Nav {
     const t = this.sim.t || 0,
       r = radius(u)
     const v = vehicle(u)
+    // A driver can see a roadblock at close range even after radio loss.
+    // Only a connected crew can publish that observation to all squads.
+    if (v)
+      for (const w of this.barriers) {
+        if (w.known?.[u.side] || w.side === u.side || workGap(w, u.x, u.z) > 5) continue
+        if (receiving(u) && w.known) {
+          w.known[u.side] = true
+          this.sim.workRevision++
+          this.update()
+        }
+      }
     const old = this.route.get(u)
     const cordons = receiving(u) ? this.sim.closedSites?.[u.side]?.length || 0 : 0
     const mode =
@@ -602,8 +686,9 @@ export class Nav {
       if (along > 0 && (vehicle(other) || other.carry || u.id > other.id))
         yielding = Math.min(yielding, 1 - weight * 0.47)
     }
-    const surf = this.surface[cell(u.x, u.z)]
-    const pace = (v ? navigation.pace.armor : navigation.pace.foot)[surf]
+    const surf = this.routesBySide[2].surface[cell(u.x, u.z)]
+    let pace = (v ? navigation.pace.armor : navigation.pace.foot)[surf]
+    if (!v && this.walls.some((w) => workGap(w, u.x, u.z) < 0.55)) pace *= 0.65
     const inertia =
       v && Number.isFinite(u.yaw)
         ? Math.max(0.51, 0.75 + 0.25 * (sx * Math.sin(u.yaw) + sz * Math.cos(u.yaw)))
@@ -615,6 +700,11 @@ export class Nav {
       const gain = stride / Math.hypot(1, bias)
       const q = { x: u.x + gain * (sx - sz * bias), z: u.z + gain * (sz + sx * bias) }
       if (this.clear(u, q, r) && this.clear(q, p, r)) next = q
+    }
+    if (v && this.barriers.length && !this.clear(u, next, r)) {
+      u.replan = '拒马阻挡 · 复查通路'
+      this.route.delete(u)
+      return false
     }
     // A cordon is known only to the team that reported it. Units inside can
     // always move out. Reject shortcuts across the centre of a closed site.

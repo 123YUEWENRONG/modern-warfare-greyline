@@ -1,3 +1,4 @@
+import { buildWorks } from './worksView.js'
 import * as T from 'three'
 import { signature, sightRange } from './field.js'
 import { buildTerrain } from './terrain.js'
@@ -151,6 +152,7 @@ export class World {
       this.precip = { mesh, weather, stride, snow }
     }
     this.terrain = buildTerrain(scene, s.map, opt.quality)
+    this.works = buildWorks(scene, opt.quality)
     this.models = buildModels(scene, opt.quality)
     this.particles = []
     this.smokeTex = cloud()
@@ -198,6 +200,16 @@ export class World {
   inSight(p, factor = 1, seenId = null, ignoreSmoke = false) {
     for (const { u, range } of this.eyes) {
       if (seenId != null && !u.seen.includes(seenId)) continue
+      if (
+        seenId != null &&
+        u.members?.some(
+          (m) =>
+            m.hp > 0 &&
+            (p.x - m.x) ** 2 + (p.z - m.z) ** 2 <= (range * factor) ** 2 &&
+            this.s.nav.los(m, p, ignoreSmoke),
+        )
+      )
+        return true
       if ((p.x - u.x) ** 2 + (p.z - u.z) ** 2 <= (range * factor) ** 2 && this.clearRay(u, p, ignoreSmoke))
         return true
     }
@@ -548,12 +560,18 @@ export class World {
     if (this.lastVis !== s.tick) this.refreshContacts()
     if (this.fogPlane.visible !== (this.fog && this.shade) || s.t - this.lastMask >= 0.39) this.refreshMask()
     this.terrain.sync(s.craters, s.t)
-    this.models.sync(s, anim, (u) => {
-      if (!this.visible(u)) return false
-      const p = this.project(u, 1)
-      const margin = 6 * this.ppm
-      return p.x >= -margin && p.y >= -margin && p.x <= this.w + margin && p.y <= this.h + margin
-    })
+    this.models.sync(
+      s,
+      anim,
+      (u) => {
+        if (!this.visible(u)) return false
+        const p = this.project(u, 1)
+        const margin = 6 * this.ppm
+        return p.x >= -margin && p.y >= -margin && p.x <= this.w + margin && p.y <= this.h + margin
+      },
+      (u, p) => !this.fog || this.inSight(p, 1, u.id),
+    )
+    this.works.sync(s, (p) => !this.fog || this.inSight(p))
     for (const e of s.effects.splice(0)) if (this.particles.length < 440) this.fx(e)
     if (this.lastSmoke === undefined || s.t - this.lastSmoke > 0.23) {
       let start = this.lastSmoke === undefined
@@ -613,6 +631,7 @@ export class World {
   }
   dispose() {
     this.terrain.dispose()
+    this.works.dispose()
     this.models.dispose()
     this.scene.traverse((o) => {
       o.geometry?.dispose()

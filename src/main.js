@@ -1,3 +1,5 @@
+import { Sim } from './sim.js'
+import { openNodes } from './nodeUI.js'
 import { landscape, rotateButton } from './landscape.js'
 import { openInspector, actionSummary, updateReportActivity, climatePicker } from './actionsUI.js'
 import { Battle } from './battle.js'
@@ -26,14 +28,14 @@ const game = $('#game'),
   modal = $('#modal')
 function read(key, def) {
   try {
-    return JSON.parse(localStorage.getItem((key === 'settings' ? 'gl1.' : 'gl2.1.') + key)) ?? def
+    return JSON.parse(localStorage.getItem((key === 'settings' ? 'gl1.' : 'gl2.2.') + key)) ?? def
   } catch {
     return def
   }
 }
 function write(key, val) {
   try {
-    localStorage.setItem((key === 'settings' ? 'gl1.' : 'gl2.1.') + key, JSON.stringify(val))
+    localStorage.setItem((key === 'settings' ? 'gl1.' : 'gl2.2.') + key, JSON.stringify(val))
     return true
   } catch {
     return false
@@ -155,7 +157,7 @@ const app = {
     ${btn('options', icon('settings') + '游戏设置', 'menulink')}
    </div>
   </div>
-  <footer class="splashfoot"><span><i class="light"></i> 单人战役　<span class="muted">/　战术即时战略</span></span>${dl}<span class="mono version">GL–01　 /　 V 2.1</span></footer></main>`
+  <footer class="splashfoot"><span><i class="light"></i> 单人战役　<span class="muted">/　战术即时战略</span></span>${dl}<span class="mono version">GL–01　 /　 V 2.2</span></footer></main>`
   },
   restart() {
     let seed = this.save ? Math.floor(Math.random() * 85000) + 1000 : 337
@@ -188,6 +190,7 @@ const app = {
       old = this.c.doctrine
     c.sequence ??= 'ABC'
     c.climate ??= 'mixed'
+    if (c.policy) Object.assign(c.policy, { sequence: c.sequence, doctrine: c.doctrine })
     const shop = this.briefTab === 'shop',
       fee = Number(!!k && old !== c.doctrine),
       budget = c.points - fee
@@ -204,8 +207,8 @@ const app = {
    <section class="mapboard"><div class="briefhead">${caption('自由作战　 /　 164 × 110 m')}<h2>${st.name}</h2></div>
    <p>${st.hint}</p>
    <canvas class="chart" id="briefChart"></canvas>
-   <div class="maplegend"><label class="sequence">夺点顺序<select id="sequence" aria-label="自动夺点顺序">${['ABC', 'ACB', 'BAC', 'BCA', 'CAB', 'CBA'].map((seq) => '<option value="' + seq + '" ' + (seq === c.sequence ? 'selected' : '') + '>' + [...seq].join(' → ') + '</option>').join('')}</select></label>${climatePicker(c.climate)}<span>${icon('clock', 15)} 07:00</span></div>
-   <p class="note">点击地图选首攻点，部署时可分兵。占领三处据点，或占住一处并消灭敌方战斗分队。</p></section>
+   <div class="maplegend"><label class="sequence">优先顺序<select id="sequence" aria-label="节点优先顺序">${['ABC', 'ACB', 'BAC', 'BCA', 'CAB', 'CBA'].map((seq) => '<option value="' + seq + '" ' + (seq === c.sequence ? 'selected' : '') + '>' + [...seq].join(' → ') + '</option>').join('')}</select></label>${climatePicker(c.climate)}${btn('preNodes', icon('radio', 16) + '节点指挥', 'nd-brief')}</div>
+   <p class="note">${c.policy ? [...c.sequence].map((code) => code + ' ' + { take: '夺取', block: '封锁', drop: '放弃' }[c.policy.modes[code]]).join('　') : '点击地图选首攻，打开节点指挥可改封锁与弃守。'}　限时 7 分钟</p></section>
    <section class="prep">
     <div class="pair"><h3>战前准备</h3><span class="amber">整备点　<b>${budget}</b></span></div>
     <div class="prepnav">${btn('prepare/doctrine', '指挥学说', shop ? '' : 'current')}${btn('prepare/shop', '物资整备', shop ? 'current' : '')}</div>
@@ -265,6 +268,7 @@ const app = {
     drawBrief()
     const setSeq = (value) => {
       c.sequence = value
+      if (c.policy) c.policy.sequence = value
       this.mapData.sequence = value
       $('#sequence').value = value
       drawBrief()
@@ -280,6 +284,10 @@ const app = {
       const site = objectives(this.mapData).find((o) => Math.hypot(o.x - x, o.z - z) < 11)
       if (!site) return
       setSeq(site.code + c.sequence.replace(site.code, ''))
+      if (c.policy && c.policy.modes[site.code] !== 'take') {
+        c.policy.modes[site.code] = 'take'
+        this.brief()
+      }
       this.toast('首攻 ' + site.code + ' · ' + site.name)
     }
   },
@@ -369,7 +377,7 @@ const app = {
     )
     const flow = this.reportData.history,
       first = flow.find((x) => x.n > 0)
-    const peak = flow.reduce((best, p) => (p.progress > best.progress ? p : best), flow[0])
+    const peak = flow.reduce((best, p) => (p.held > best.held ? p : best), flow[0])
     const linkLow = flow.reduce((low, p) => (p.link < low.link ? p : low), flow[0])
     const delays = s.logs
       .filter((l) => l.side === 0 && l.text.startsWith('已确认'))
@@ -377,12 +385,7 @@ const app = {
       .filter(Number.isFinite)
     const notes = [
       first
-        ? clock(first.t) +
-          ' 首次进入目标区。最高平均控制度 ' +
-          pct(peak.progress) +
-          '（' +
-          clock(peak.t) +
-          '）。'
+        ? clock(first.t) + ' 首次进入节点区。最多同时控制 ' + peak.held + ' 处（' + clock(peak.t) + '）。'
         : '前锋未能进入据点。',
       clock(linkLow.t) +
         ' 通信最低 ' +
@@ -406,7 +409,7 @@ const app = {
    <div class="briefgrid">
     <div class="paper">
     <div class="pair"><h2>${win ? '区域已控制' : '行动失利'}</h2><span class="stamp ${win ? '' : 'redstamp'}">${win ? '任务完成' : '未达目标'}</span></div>
-    <p>${reason}。${s.objectives.map((o) => o.code + ' 点 ' + pct(o.progress)).join('　')}，我方平均士气 ${pct(s.command[0].morale)}。</p>
+    <p>${reason}。${s.objectives.map((o) => o.code + ' ' + o.label + ' · ' + o.status).join('　')}，我方平均士气 ${pct(s.command[0].morale)}。</p>
     <canvas id="routeChart" class="chart"></canvas>
     <div class="row scrub">${ib('replay', 'play', '播放轨迹')}<input id="scrub" aria-label="回放时间" type="range" min="0" max="${s.t}" step="0.1" value="${this.reportData.until}"><time id="cursor"></time>
     <select id="trail" aria-label="编组路线"><option value="">全部路线</option>${this.reportData.trails
@@ -444,8 +447,8 @@ const app = {
     chart($('#routeChart'), 'report', this.s, r)
     const h = (r.until >= this.s.t ? r.history.at(-1) : r.history[Math.floor(r.until)]) || r.history[0]
     $('#situation').innerHTML =
-      '<span>平均控制度　<b>' +
-      pct(h.progress) +
+      '<span>节点　<b>' +
+      h.nodes.map((o) => o.code + ' ' + o.status).join(' · ') +
       '</b></span><span>区域战力　<b>' +
       h.n.toFixed(1) +
       ' / ' +
@@ -521,13 +524,16 @@ const app = {
       '指挥手册',
       `<div class="manual">
     <h3>01　部署与编组</h3><p>点击简报地图上的据点设为首攻目标，也可直接调整夺点顺序。选「推演部署」打开战术图，在推演地图点「框选」，拖框选取己方小队，选组后点击「编入」。上方统计徒步人员，车辆和中继单列。点选集结点，依次点图或拖动画线，再指定任务和目标。手机可双指缩放，战场中双指旋转。直接进入后按播放键，部队会自主行动。</p>
-    <h3>02　自由夺点</h3><p>据点同时开放，守军从开局就在场。在半径 9 米内保持战力优势，控制度升至 100% 即可占领。被反击时，控制度跌破 52% 即失守。占领三个据点，或至少控制一处并消灭对方前线战斗力量，即可胜利。各据点都可能被反夺，时限为 7 分钟。</p>
+    <h3>02　节点任务</h3><p>三个节点同时开放。夺取依次需要清剿、排爆、恢复、警戒和接网。A 提供通信覆盖，B 用于就近补给，C 接应撤离和后送。接入更多节点会延伸覆盖并加速配送。敌军反击、设施受损或作业受阻会中断服务。7 分钟内完成三处接网、两处接网并封锁第三处，或至少一处接网并瓦解敌方作战分队，即可获胜。</p>
+    <p>简报或战中打开「节点指挥」设置优先顺序、学说、作业规程与预备队。封锁需要有弹药的警戒队到场并维持通信。放弃会停止值守并移出自动序列。选择安全作业须等工兵到场，选择就地抢通可让步兵慢速排障。战中重排需等通信确认。</p>
     <h3>03　临机改令</h3><p>随时按 P 暂停推演、调整路线。任务卡先选编组，再指定地域或任务。主界面顶部 A、B、C 可定位据点。指令需经通信链路确认。补给车自动向前线运送弹药与燃料，点「后勤」查看车组位置与送达次数。医疗、工程和拖救分队按授权自主支援。</p>
     <h3>04　战场视野</h3><p>「战争迷雾」将未知区域遮暗，隐藏未发现的敌军。「无雾层」移除遮罩，敌情仍受侦察限制。「全图观察」向玩家显示双方位置，战报会注明。三种显示均保留双方士兵自己的视野和情报限制。</p>
     <h3>05　存档与复盘</h3><p>「授权」可设间接火力审批。战后拖动时间轴查看双方轨迹。选择下一战场可带入剩余物资、人员与车况。每 8 秒和下令后自动保存，进度保存在当前浏览器。</p>
     <h3>06　动作与协同</h3><p>点选己方单位检查动作进度、双手占用、射击限制和当前操典。绿标代表医疗，橙标代表装备与保障，红标提示受阻、过载或无人机威胁，蓝标代表掩护与机动。小地图切到「动作与痕迹」可看推断线索，虚线圈表示位置存在误差。</p>
     <p>按 I 或在「通信」中打开「动作诊断」，时间暂时冻结。筛选受阻、协同、痕迹、反制与档位变化，点记录可追溯原因、结果和前后动作。战后点「动作复盘」能查看双方记录，选择「定位到战报」跳到事发时刻。</p>
     <h3>07　贴身自卫与转移</h3><p>发现近敌时，徒步分队会打断等待或作业，优先开火。空弹、卡壳或来不及射击时，贴身可用枪托反击，标记为「搏」。挥击消耗体力，隔着障碍或对手躲开会落空。搬运伤员占用双手。补给车等到安全后交接。停火且未受击时，普通行进会逐步提速，压制、疲劳和负重会削弱提速。</p>
+    <h3>08　自由施工</h3><p>在「推演部署」或战中战术图选「构筑工事」，选择沙袋墙、堑壕、拒马或防护网，拖线或点两端，检查工时、建材和位置。点「加入计划」再应用。工兵或有条件的步兵到场后开始施工，受压会暂停。取消未完工单可收回未用建材。</p>
+    <h3>09　单兵</h3><p>动作诊断中的「单兵」显示队员各自的射界、携弹、伤势和行动。小队共用命令与射击节奏，队员依本地视野和体力选择掩护、机动、接替开火或救护。</p>
     <div class="keygrid">${Object.entries({
       移动: '拖动 / WASD',
       旋转: '右拖 / Q E',
@@ -540,6 +546,7 @@ const app = {
       切换迷雾: 'F',
       通信记录: 'L',
       动作诊断: 'I',
+      节点指挥: 'N',
       隐藏界面: 'Tab',
       镜头复位: 'R',
       菜单: 'Esc',
@@ -616,6 +623,16 @@ const app = {
       case 'menu':
         this.menu()
         break
+      case 'preNodes': {
+        const c = this.draft
+        openNodes(this, new Sim(c), c.policy, (policy) => {
+          if (this.c.history.length && policy.doctrine !== this.c.doctrine && c.points < 1)
+            return this.toast('整备点不足')
+          Object.assign(c, { policy, sequence: policy.sequence, doctrine: policy.doctrine })
+          this.brief()
+        })
+        break
+      }
       case 'theater':
       case 'scale':
         this.draft[k] = p
@@ -647,6 +664,7 @@ const app = {
           scale: this.draft.scale,
           sequence: this.draft.sequence,
           climate: this.draft.climate,
+          policy: this.draft.policy,
         }
         this.draft.spent = []
         this.brief()

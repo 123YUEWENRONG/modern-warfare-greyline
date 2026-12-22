@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Sim } from '../src/sim.js'
+import { updateNodes, runNodeWork } from '../src/nodes.js'
 
 const distance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z)
 const point = ({ x, z }) => ({ x, z })
@@ -18,19 +19,37 @@ for (const theater of ['village', 'river']) {
       assert(s.units.some((u) => u.n && u.side === 1 && distance(u, site) < 9))
     }
     const c = s.objectives[2]
+    // Exercise the actual local tasks without ordering the rest of either army
+    // out of their initial positions. Time and unit presence alone cannot win.
+    const operate = (n) => {
+      for (let i = 0; i < n; i++) {
+        s.t = ++s.tick / 10
+        updateNodes(s)
+        for (const u of s.units) if (u.nodeJob) runNodeWork(s, u, 0.1)
+        s.victory()
+      }
+    }
+    for (const net of s.network) net.policy.sop = 'field'
     for (const u of s.units) if (u.side && distance(u, c) < 9) Object.assign(u, s.bases[1])
     const v = role(s, 'rifle')
     Object.assign(v, point(c))
-    for (let n = 0; n < 200; n++) s.victory()
+    for (let i = 0; i < 200; i++) s.victory()
+    assert.equal(c.taken, false)
+    operate(200)
+    assert.deepEqual(
+      s.events.filter((e) => e.node === 'C' && e.kind === 'success').map((e) => e.title),
+      ['C · 清剿完成', 'C · 排爆完成', 'C · 恢复完成', 'C · 警戒完成', 'C · 接网完成'],
+    )
     assert.deepEqual(
       s.objectives.map((p) => p.taken),
       [false, false, true],
     )
     Object.assign(v, s.bases[0])
-    for (let n = 0; n < 150; n++) s.victory()
+    operate(150)
     assert.equal(c.taken, true, '空置据点不应自动失守')
     Object.assign(role(s, 'rifle', 1), point(c))
-    for (let n = 0; n < 300; n++) s.victory()
+    operate(300)
+    assert.equal(c.owner, 1)
     assert(!c.taken)
     assert.deepEqual(
       s.units.map((u) => u.id),

@@ -20,11 +20,15 @@ const weight = (o) => value[o.role] || 1
 const active = (s, u) =>
   live(u) &&
   !(u.departure > s.t) &&
+  !u.nodeJob &&
+  !u.constructId &&
   !u.service &&
   !u.servicing &&
   !u.carry &&
   !u.towId &&
-  (u.role !== 'reserve' || s.orders[u.side].reserve || !s.groupFor(u).auto)
+  (u.role !== 'reserve' ||
+    s.orders[u.side].reserve ||
+    (s.network[u.side].policy.reserve !== 'hold' && !s.groupFor(u).auto))
 
 function radio(s, u, hq) {
   if (!live(hq)) return 0

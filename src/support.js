@@ -1,3 +1,4 @@
+import { serviceBase } from './nodes.js'
 import { mirror, cancel, event } from './atoms.js'
 import { leave } from './traces.js'
 import { kit } from './field.js'
@@ -504,7 +505,7 @@ function transport(s, u, c, j) {
 function rescue(s, u, c, dt) {
   const j = u.service
   const dress = SUPPORT.triage
-  const base = field(s, u)
+  const base = serviceBase(s, u, 'exit')
   if (c.dead || c.evacuated) {
     if (c.dead) {
       if (u.action?.passive) cancel(s, u, '伤员失血死亡')

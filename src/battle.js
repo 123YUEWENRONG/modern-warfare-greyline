@@ -1,5 +1,6 @@
+import { openNodes, nodeStatus, tone } from './nodeUI.js'
 import { activity, unitReadout, actionTicker } from './actionsUI.js'
-import { Planner, movedPlan } from './planner.js'
+import { Planner, movedPlan, pendingPlan } from './planner.js'
 import { teams } from './orders.js'
 import { mountMobile } from './mobile.js'
 import { Sim } from './sim.js'
@@ -177,13 +178,7 @@ export class Battle {
     return routes
   }
   draft() {
-    let data = structuredClone(this.s.plans[0])
-    for (const { side, patch } of this.s.queue) {
-      if (side) continue
-      if (patch.plan) data = structuredClone(patch.plan)
-      else movedPlan(data, patch)
-    }
-    return data
+    return pendingPlan(this.s)
   }
   calcOrder() {
     const s = this.s
@@ -207,7 +202,11 @@ export class Battle {
       this.send({ plan: structuredClone(data) })
       return
     }
+    // Construction orders are incremental. Keep the full sequence of
+    // additions and cancellations so a reload recreates the same site IDs.
+    const earlier = this.cfg.deployment?.works ?? []
     this.cfg.deployment = structuredClone(data)
+    if (earlier.length) this.cfg.deployment.works = [...earlier, ...(this.cfg.deployment.works ?? [])]
     this.s.deploy(structuredClone(data))
     this.history.length = 0
     this.trails.forEach((u) => (u.path.length = 0))
@@ -235,7 +234,15 @@ export class Battle {
     if (s.tick % 10 === 0 || s.result)
       this.history.push({
         t: s.t,
-        progress: s.objectives.reduce((a, o) => a + o.progress / 3, 0),
+        held: s.objectives.filter((o) => o.taken).length,
+        nodes: s.objectives.map(({ code, label, status, taken, online, blocked }) => ({
+          code,
+          label,
+          status,
+          taken,
+          online,
+          blocked,
+        })),
         link: s.command[0].link,
         n: s.objectives.reduce((a, o) => a + (o.friendly || 0), 0),
         opp: s.objectives.reduce((a, o) => a + (o.enemy || 0), 0),
@@ -446,7 +453,7 @@ export class Battle {
             : '<div id="tabdata"></div>'
     $('#orders').innerHTML =
       `<div class="tabs">${['任务', '授权', '编组', '后勤'].map((t, i) => btn('tab/' + i, t, tab === i ? 'current' : '')).join('')}${ib('collapse', this.collapsed ? 'add' : 'minus', '收放面板')}</div>
-  ${this.collapsed ? '' : btn('planner', icon('map', 16) + (s.tick ? '战术图 · 调整计划' : '推演部署 · 调整编组') + '<kbd>P</kbd>', 'planopen')}
+  ${this.collapsed ? '' : '<div class="nd-links">' + btn('planner', icon('map', 16) + (s.tick ? '战术图' : '推演部署') + '<kbd>P</kbd>', 'planopen', '调整编组、路线与工事 · P') + btn('nodes', icon('radio', 16) + '节点指挥<kbd>N</kbd>', 'planopen', '节点指挥 · N') + '</div>'}
   <div class="orderbody" ${this.collapsed ? 'hidden' : ''}>${html}</div><div id="delivery"></div>`
     this.nextHud = -1
   }
@@ -554,15 +561,9 @@ export class Battle {
         .map((v, i) =>
           btn(
             'target/' + i,
-            '<b>' +
-              v.code +
-              '</b><span>' +
-              pct(v.progress) +
-              '</span><i style="width:' +
-              pct(v.progress) +
-              '"></i>',
-            v.taken ? 'held' : '',
-            '定位' + v.name,
+            '<b>' + v.code + '</b><span>' + nodeStatus(v) + '</span>',
+            tone(v),
+            '定位' + v.name + ' · ' + v.label + ' · ' + nodeStatus(v),
           ),
         )
         .join(''),
@@ -704,8 +705,8 @@ export class Battle {
           (this.aim
             ? '点击地图设置目标'
             : $('#battle').classList.contains('handheld')
-              ? '点推演调整计划'
-              : '自由夺点 · P 调整计划')
+              ? '节点 · 调整优先级'
+              : 'N 节点指挥 · P 调整计划')
     setHTML(
       $('#tips'),
       btn('target', icon('flag', 14) + warn, 'tipline') +
@@ -837,13 +838,14 @@ export class Battle {
       while (this.accum >= 0.1 && !this.paused && !s.result) {
         this.accum -= 0.1
         const len = s.queue.length,
+          doctrine = s.doctrine[0],
           win = s.orders[0].window
         s.step()
         this.remember()
         if (s.tick % 80 === 0) this.save()
         if (len !== s.queue.length || win !== s.orders[0].window) {
           this.calcOrder()
-          if (win !== s.orders[0].window) this.orders()
+          if (win !== s.orders[0].window || doctrine !== s.doctrine[0]) this.orders()
         }
         this.alerts()
       }
@@ -875,6 +877,7 @@ export class Battle {
       Space: 'pause',
       KeyF: 'fog',
       KeyP: 'planner',
+      KeyN: 'nodes',
       KeyH: 'fieldHelp',
       Tab: 'hide',
       KeyL: 'logs',
@@ -910,6 +913,9 @@ export class Battle {
         this.aim = !this.aim
         this.orders()
         break
+      case 'nodes':
+        openNodes(this.app, s)
+        break
       case 'planner':
         this.app.planner = new Planner(this)
         break
@@ -919,7 +925,7 @@ export class Battle {
         if (this.aim) this.setGoal(target)
         else {
           w.moveTo = { x: target.x, z: target.z }
-          this.app.toast(target.code + ' · ' + target.name + '　' + pct(target.progress))
+          this.app.toast(target.code + ' · ' + target.name + '　' + target.label + ' · ' + nodeStatus(target))
         }
         break
       }

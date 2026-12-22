@@ -131,8 +131,9 @@ export function after(c, s, debug) {
   copy.points = Math.min(8, c.points + (s.result.win ? 4 : 3))
   copy.history.push({ ...stats, win: s.result.win, t: s.t, debug, stage: s.stage, theater: c.theater })
   delete copy.deployment
+  delete copy.policy
   copy.stage = 0
-  copy.theater = c.theater === 'river' ? 'village' : 'river'
+  copy.theater = { village: 'river', river: 'quarry', quarry: 'village' }[c.theater] ?? 'village'
   copy.seed = c.baseSeed + copy.history.length * 101
   return copy
 }

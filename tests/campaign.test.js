@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { Sim } from '../src/sim.js'
 import { fresh, after, procurement } from '../src/campaign.js'
 
-for (const theater of ['village', 'river']) {
+for (const theater of ['village', 'river', 'quarry']) {
   test(theater + ' · 加强规模能够全程自主作战，跨地图结转资源并清除旧部署', () => {
     const c = { ...fresh(), theater, scale: 'large' },
       s = new Sim(c)

@@ -1,4 +1,6 @@
-import { $, icon, mark, plan, names, theaters, pct, clock } from './ui.js'
+import { retargetGroups } from './nodes.js'
+import { WorksPlanner } from './worksPlanner.js'
+import { $, icon, mark, plan, names, theaters, clock } from './ui.js'
 import { teams, defaultPlan } from './orders.js'
 import { chart } from './chart.js'
 
@@ -20,6 +22,21 @@ const live = (u) => u.side === 0 && u.n && !u.wreck && !u.abandoned
 const onFoot = (u) => !['apc', 'tow', 'hq', 'supply'].includes(u.role)
 const strength = (units) => units.reduce((n, u) => n + (onFoot(u) ? u.n : 0), 0)
 const summary = (units) => strength(units) + ' 人 · ' + units.length + ' 单位'
+
+export function pendingPlan(s) {
+  let data = structuredClone(s.plans[0])
+  let policy = s.network[0].policy
+  for (const { side, patch } of s.queue) {
+    if (side) continue
+    if (patch.policy) {
+      const next = { ...policy, ...patch.policy, modes: { ...policy.modes, ...patch.policy.modes } }
+      retargetGroups(s, 0, data.groups, policy, next)
+      policy = next
+    } else if (patch.plan) data = structuredClone(patch.plan)
+    else movedPlan(data, patch)
+  }
+  return data
+}
 
 export function movedPlan(data, p) {
   for (const g of data.groups) {
@@ -74,6 +91,7 @@ export class Planner {
     this.app = b.app
     this.deploy = !this.s.tick
     this.data = b.draft()
+    this.builder = new WorksPlanner(this)
     // Prune a completed march leg only after the last active member has passed it.
     // Pending orders have no progress yet.
     if (!this.deploy) {
@@ -161,7 +179,14 @@ export class Planner {
     this.refresh()
   }
   action(cmd) {
-    const [a, i] = cmd.split('/')
+    const [a, i, key] = cmd.split('/')
+    if (a === 'work') return this.builder.action(i, key)
+    if (this.builder.dirty && ['apply', 'start'].includes(a))
+      return this.app.toast('请先将工事加入计划或清除草图')
+    if (this.builder.dirty && a === 'tab' && i !== 'works') {
+      this.builder.reset()
+      this.app.toast('未加入计划的草图已清除')
+    }
     const g = this.g
     switch (a) {
       case 'cancel':
@@ -201,8 +226,7 @@ export class Planner {
         break
       case 'tab':
         this.tab = i
-        if (i === 'units') this.mode = 'box'
-        else if (this.mode === 'box') this.mode = 'route'
+        this.mode = i === 'works' ? 'works' : i === 'units' ? 'box' : 'route'
         $('#pedit').scrollTop = 0
         break
       case 'mode':
@@ -211,6 +235,7 @@ export class Planner {
         $('#pedit').scrollTop = 0
         break
       case 'undo':
+        this.builder.reset()
         this.selection.clear()
         this.restore()
         break
@@ -260,6 +285,7 @@ export class Planner {
     const selecting = this.mode === 'box'
     if (!selecting) this.selection.clear()
     this.root.classList.toggle('picking', selecting)
+    this.root.classList.toggle('engineering', this.tab === 'works')
     $('#pcount').textContent = '我方 ' + strength(units) + ' 人'
     $('#groups').innerHTML =
       `<div class="pheading">行动编组 <small>我方 ${summary(units)}</small></div><div>${teams
@@ -274,10 +300,19 @@ export class Planner {
         })
         .join('')}</div>`
     $('#pnav').innerHTML =
-      bt('tab/mission', '任务计划', this.tab === 'mission') + bt('tab/units', '调整编组', this.tab === 'units')
+      bt('tab/mission', '任务计划', this.tab === 'mission') +
+      bt('tab/units', '调整编组', this.tab === 'units') +
+      bt('tab/works', '构筑工事', this.tab === 'works')
     const at = this.s.objectives.find((o) => dist(o, g.goal) < 1)
     const edit = $('#pedit')
     const scroll = edit.scrollTop
+    if (this.tab === 'works') {
+      this.builder.render(edit)
+      edit.scrollTop = scroll
+      this.geometry()
+      if (this.width) this.draw()
+      return
+    }
     if (this.tab === 'units') {
       edit.innerHTML = `<p>在地图上框选，选择上方编组，再点「编入」。也可逐队调整。</p>${units
         .map((u) => {
@@ -287,7 +322,7 @@ export class Planner {
         .join('')}${bt('default', '重置全队编组及计划')}`
     } else {
       edit.innerHTML = `<div class="psection">任务目标 <small>${at?.name || xy(g.goal)}</small></div>
-    <div class="pobject">${this.s.objectives.map((o, i) => bt('target/' + i, '<b>' + o.code + '</b>' + o.name, at === o)).join('')}</div>
+    <div class="pobject">${this.s.objectives.map((o, i) => bt('target/' + i, '<b>' + o.code + '</b><span>' + o.name + '<small>' + [o.label, o.status].filter(Boolean).join(' · ') + '</small></span>', at === o)).join('')}</div>
     <div class="pfields">
     ${field('mission', '任务', g.mission, plan.mission[1])}${field('style', '战术', g.style, plan.style[1])}
     ${this.deploy ? field('delay', '出发', g.delay, { 0: '立即', 15: '15 秒后', 30: '30 秒后', 60: '60 秒后' }) : ''}
@@ -365,7 +400,7 @@ export class Planner {
     const pos = this.deploy ? s.preview(this.data) : s.units
     this.paths = this.data.groups.map((g, i) => {
       const pts = pos.filter((u) => g.ids.includes(u.id) && s.units.some((t) => t.id === u.id && live(t)))
-      if (!pts.length || this.mode === 'box') return { pts, line: [] }
+      if (!pts.length || this.mode === 'box' || this.tab === 'works') return { pts, line: [] }
       const center = pts.reduce((a, u) => ({ x: a.x + u.x / pts.length, z: a.z + u.z / pts.length }), {
         x: 0,
         z: 0,
@@ -505,18 +540,10 @@ export class Planner {
     for (const o of this.s.objectives) {
       const col = o.taken ? '#98e7bd' : '#ffad62'
       dot(o, 9 * f, col + '16', col + 'b6')
-      if (o.progress) {
-        const { x, y } = this.screen(o)
-        c.beginPath()
-        c.arc(x, y, 9 * f, -Math.PI / 2, 2 * Math.PI * o.progress - Math.PI / 2)
-        c.strokeStyle = '#8ae4ff'
-        c.lineWidth = 3
-        c.stroke()
-      }
     }
     for (const i of [0, 1, 2, 3].sort((a, b) => +(a === this.index) - +(b === this.index))) {
       const { pts, line: path, start } = this.paths[i]
-      if (!pts.length || this.mode === 'box') continue
+      if (!pts.length || this.mode === 'box' || this.tab === 'works') continue
       const col = teams[i].color,
         active = i === this.index,
         g = this.data.groups[i]
@@ -559,8 +586,22 @@ export class Planner {
       c.strokeRect(-10, -10, 20, 20)
       c.restore()
       text(o, o.code, focus ? '#181e1e' : col, 0, 13, false)
-      if (!small || this.zoom > 1.4) text(o, o.name + (this.deploy ? '' : ' ' + pct(o.progress)), col, 24, 12)
+      const info = [o.label, o.status].filter(Boolean).join(' · ')
+      if (this.tab !== 'works' || this.zoom > 1.5)
+        text(
+          o,
+          small ? info || o.name : o.name + (info ? ' · ' + info : ''),
+          col,
+          small ? 21 : 24,
+          small ? 10 : 12,
+        )
     }
+    if (this.tab === 'works') {
+      for (const [i, path] of this.paths.entries())
+        for (const u of path.pts) dot(u, 3, teams[i].color, '#09171c', 1)
+    }
+    this.builder.draw(line, dot, text)
+    if (this.tab === 'works') return
     if (this.mode === 'box') {
       const chosen = this.box?.ids || this.selection
       if (this.box) {
@@ -627,6 +668,7 @@ export class Planner {
       touches.set(e.pointerId, q)
       if (touches.size >= 2) {
         if (drag?.saved) this.restore()
+        this.builder.cancelStroke()
         zoom = pinch()
         drag = this.stroke = this.box = null
         this.refresh()
@@ -655,7 +697,9 @@ export class Planner {
       if (!drag) return
       if (!drag.move && Math.hypot(drag.q.x - q.x, drag.q.y - q.y) < 5) return
       drag.move = true
-      if (drag.op === 'box') {
+      if (drag.op === 'works') {
+        if (inside(drag.p)) this.builder.drag(drag.p, p)
+      } else if (drag.op === 'box') {
         const ids = this.pick(drag.q, q, true, drag.add)
         this.box = { a: drag.q, b: q, ids }
         $('#pselected').textContent = '框内 ' + summary(this.s.units.filter((u) => ids.has(u.id)))
@@ -682,6 +726,7 @@ export class Planner {
     }
     el.onpointercancel = (e) => {
       touches.delete(e.pointerId)
+      this.builder.cancelStroke()
       if (drag?.saved) this.restore()
       drag = this.stroke = this.box = null
       this.refresh()
@@ -689,6 +734,13 @@ export class Planner {
     el.onpointerup = (e) => {
       touches.delete(e.pointerId)
       if (!drag || touches.size) return
+      if (drag.op === 'works') {
+        const q = this.world(screen(e))
+        if (inside(drag.p)) this.builder.commit(drag.p, q, drag.move)
+        else this.app.toast('请在地图内起笔')
+        drag = null
+        return
+      }
       if (drag.op === 'box') {
         this.selection = this.pick(drag.q, screen(e), drag.move, drag.add)
         this.box = drag = null

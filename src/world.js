@@ -471,7 +471,7 @@ export class World {
       }
       const o = new T.Mesh(
         this.beamGeo,
-        new T.MeshBasicMaterial({ color: k === 'fpv' ? 0x131615 : side === 0 ? 0xffec9c : 0xff9364 }),
+        new T.MeshBasicMaterial({ color: k === 'fpv' ? 0x131615 : side === 0 ? 0xff8176 : 0x87ccff }),
       )
       o.position.copy(a)
       o.lookAt(b)

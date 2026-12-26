@@ -19,6 +19,8 @@ const value = { hq: 10, mortar: 9, sniper: 9, mg: 8, at: 7, fpv: 7, scout: 5 }
 const weight = (o) => value[o.role] || 1
 const active = (s, u) =>
   live(u) &&
+  !u.manual &&
+  !u.directive?.active &&
   !(u.departure > s.t) &&
   !u.nodeJob &&
   !u.constructId &&
@@ -809,9 +811,9 @@ export function coordinateTeams(s) {
   if (!s.board) s.board = [createBoard(0), createBoard(1)]
   for (const net of s.board) {
     const all = s.units.filter((u) => u.side === net.side)
-    const group = all.filter(live)
+    const group = all.filter((u) => live(u) && !u.manual)
     for (const u of all)
-      if (!live(u)) {
+      if (!live(u) || u.manual) {
         u.radioQuality = 0
         u.localReports = []
         u.drill = null

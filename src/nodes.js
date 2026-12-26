@@ -1,3 +1,5 @@
+import { note } from './command.js'
+import { blockade } from './services.js'
 // The public state is a view for side 0. Ownership and connectivity are
 // separate: a guard can cut a route without acquiring the facility.
 import { event, mirror, cancel } from './atoms.js'
@@ -19,6 +21,7 @@ const free = (s, u) =>
   !u.service &&
   !u.towId &&
   !u.constructId &&
+  (!u.directive || ['move', 'guard', 'seal', 'probe'].includes(u.directive.kind)) &&
   !(u.departure > s.t) &&
   u.fatigue < 0.94
 const guard = (u) => line(u) && u.role !== 'apc' && u.suppression < 0.73 && u.morale > 0.17
@@ -173,15 +176,29 @@ function rebuild(s) {
 // Radio benefit follows the connected facilities, not the entire battlefield.
 export function relayGain(s, u) {
   const n = s.network[u.side]
-  if (!n.relay) return 0
-  for (const code of n.online)
-    if (d(u, byCode(s, code)) <= 24 + (n.online.length - 1) * 4) return 0.105 + (n.online.length - 1) * 0.025
-  return 0
+  const b = s.staff[u.side]
+  const extra = b.posts.some((p) => d(p, u) < 20 && s.nav.los(p, u, true)) ? 0.17 : 0
+  if (!n.relay) return extra
+  const k = b.previous ? b.cover : 1
+  for (const code of n.online) {
+    const p = byCode(s, code)
+    if (d(u, p) <= (24 + (n.online.length - 1) * 4) * (0.48 + 0.52 * k))
+      return extra + (0.105 + (n.online.length - 1) * 0.025) * k * (s.nav.los(p, u, true) ? 1 : 0.68)
+  }
+  return extra
 }
 export function serviceBase(s, u, channel) {
   const home = s.bases[u.side],
     station = s.network?.[u.side]?.[channel]
-  return station && d(u, station) < d(u, home) ? station : home
+  const b = s.staff?.[u.side],
+    t = u.directive
+  if (
+    channel === 'exit' &&
+    (t?.station === 'home' || b?.beds.length >= 2 || (b?.previous && b.capacity <= 0.08))
+  )
+    return home
+  if (channel === 'depot' && b?.previous && b.risk > 0.84 && !b.escort && !t?.urgent) return home
+  return station && ((channel === 'exit' && t?.station === 'C') || d(u, station) < d(u, home)) ? station : home
 }
 export function nextNode(s, side, policy = null) {
   const plan = policy ?? s.network[side].policy
@@ -291,11 +308,28 @@ function assignPosts(s, side) {
           (u.role !== 'reserve' || s.orders[side].reserve) &&
           s.groupFor(u).auto,
       )
+      const shift = s.staff[side].shifts[code],
+        relief = units.find((u) => u.id === shift?.id)
       const first =
-        targets.get(reserve) === site
-          ? reserve
-          : candidates.find((u) => u.id === n.posts[code]) ||
-            candidates.sort((a, b) => d(a, site) - d(b, site))[0]
+        relief && d(relief, site) < 9
+          ? relief
+          : targets.get(reserve) === site
+            ? reserve
+            : candidates.find(
+                (u) =>
+                  u.id === n.posts[code] &&
+                  u.suppression < 0.55 &&
+                  u.fatigue < 0.75 &&
+                  u.ammo > 1 &&
+                  !(s.staff[side][code]?.since < s.t - 50),
+              ) ||
+              candidates.sort(
+                (a, b) =>
+                  d(a, site) +
+                  a.fatigue * 25 +
+                  (a.id === n.posts[code] ? 45 : 0) -
+                  (d(b, site) + b.fatigue * 25 + (b.id === n.posts[code] ? 45 : 0)),
+              )[0]
       if (first) {
         n.posts[code] = first.id
         used.add(first)
@@ -332,6 +366,18 @@ function advance(s, o, j, u) {
   }
   const result = j.stage === 4 ? effects['ABC'.indexOf(o.code)] : '转入' + phases[j.stage + 1]
   record(s, o, j.side, 'success', phase + '完成', u.name + '现场确认', result, u)
+  if (j.stage === 4)
+    note(
+      s,
+      j.side,
+      '保障',
+      o.code + ' · ' + o.name + ' 接网完成',
+      u.name + '现场确认',
+      result,
+      u,
+      j.chain,
+      true,
+    )
   s.log(j.side, o.code + ' ' + o.name + ' · ' + phase + '完成，' + result, j.stage === 4 ? 1 : 0)
   release(s, o)
   j.stage++
@@ -437,7 +483,12 @@ function assess(s, o) {
   o.cutBy = null
   for (const side of [0, 1]) {
     if (s.network[side].policy.modes[o.code] !== 'block' || s.orders[side].mission === 'withdraw') continue
-    const watch = near[side].find(
+    const watch = blockade(
+      s,
+      o,
+      side,
+      near,
+      power,
       (u) =>
         guard(u) &&
         free(s, u) &&

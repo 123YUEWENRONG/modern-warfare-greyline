@@ -1,3 +1,4 @@
+import { friendly, hostile } from './factions.js'
 import { nodeStatus } from './nodeUI.js'
 import { cards } from './atoms.js'
 import { traceNames } from './traces.js'
@@ -267,7 +268,7 @@ export function plot(b) {
       }
   }
   for (const obj of goals) {
-    const col = obj.blocked ? '#e2adff' : obj.online ? '#7ee8bf' : obj.taken ? blue : gold
+    const col = obj.blocked ? '#e2adff' : obj.online ? '#7ee8bf' : obj.taken ? friendly : gold
     disc(obj, 9, col + 'c8', 1.4, col + '0b', [8, 5])
     disc(obj, 1.05, col, 1.7)
     const a = pr(obj),
@@ -304,17 +305,17 @@ export function plot(b) {
     }
   }
   if (goal && goals.every((obj) => dist(goal, obj) > 1)) {
-    disc(goal, 3, blue, 2, blue + '1d', [6, 3])
+    disc(goal, 3, friendly, 2, friendly + '1d', [6, 3])
     let g = pr(goal)
-    label(g.x, g.y, '任务地域', blue)
+    label(g.x, g.y, '任务地域', friendly)
   }
   for (let u of w.near)
     if (u.id === b.selected || sheet === 'route' || sheet === 'cost') {
       if (u.path.length)
-        line([pr(u), ...u.path.map((p) => pr(p))], u.id === b.selected ? gold : blue + 'b0', 1.8, [5, 4])
+        line([pr(u), ...u.path.map((p) => pr(p))], u.id === b.selected ? gold : friendly + 'b0', 1.8, [5, 4])
       if (u.targetId) {
         const e = w.known.find((e) => e.id === u.targetId)
-        if (e) line([pr(u, 1), pr(e, 1)], red, 1, [4, 6])
+        if (e) line([pr(u, 1), pr(e, 1)], hostile, 1, [4, 6])
       }
       if (u.assistId) {
         let a = s.units.find((t) => t.id === u.assistId) || s.casualties.find((t) => t.id === u.assistId)
@@ -324,7 +325,7 @@ export function plot(b) {
   function pin(u, i) {
     const friend = u.side === 0,
       sel = u.id === b.selected && friend
-    const color = sel ? gold : u.disabled ? '#dab993' : friend ? blue : red
+    const color = sel ? gold : u.disabled ? '#dab993' : friend ? friendly : hostile
     const p = pr(u, 1.65)
     if (p.x < -20 || p.x > W + 20 || p.y < 35 || p.y > H + 45) return
     const hovered = u.id === b.hover
@@ -429,7 +430,7 @@ export function plot(b) {
     if (friend) {
       c.fillStyle = ink
       c.fillRect(-12, 9, 24, 3)
-      c.fillStyle = u.work ? '#80edb5' : u.suppression > 0.35 ? red : blue
+      c.fillStyle = u.work ? '#80edb5' : u.suppression > 0.35 ? gold : friendly
       c.fillRect(-12, 9, 24 * (u.work || (u.n === 1 && u.maxN === 1 ? u.hp / 100 : u.n / u.maxN)), 2)
     }
     if (tag) {
@@ -453,7 +454,9 @@ export function plot(b) {
     }
     if (full) {
       const t = friend
-        ? u.name +
+        ? names[u.role] +
+          ' · ' +
+          u.name +
           (u.n && !['apc', 'supply', 'tow', 'hq'].includes(u.role) ? ' ' + u.n + '人' : '') +
           ' · ' +
           (tag?.name || u.state)

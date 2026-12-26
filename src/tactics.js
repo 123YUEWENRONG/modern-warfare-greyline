@@ -6,7 +6,7 @@ import { weapons } from './doctrine.js'
 const dist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z)
 const pt = ({ x, z }) => ({ x, z })
 const clamp = (x, l = 0, h = 1) => Math.max(l, Math.min(h, x))
-const live = (u) => u && u.n > 0 && !u.disabled && !u.wreck
+const live = (u) => u && u.n > 0 && !u.disabled && !u.wreck && !u.transit
 const line = (u) => ['rifle', 'reserve', 'mg', 'scout', 'at', 'sniper', 'apc'].includes(u.role)
 const mobile = (u) => ['rifle', 'reserve', 'scout'].includes(u.role)
 const gain = (u, p, m) => {

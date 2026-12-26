@@ -29,14 +29,14 @@ const game = $('#game'),
   modal = $('#modal')
 function read(key, def) {
   try {
-    return JSON.parse(localStorage.getItem((key === 'settings' ? 'gl1.' : 'gl2.4.') + key)) ?? def
+    return JSON.parse(localStorage.getItem((key === 'settings' ? 'gl1.' : 'gl2.5.') + key)) ?? def
   } catch {
     return def
   }
 }
 function write(key, val) {
   try {
-    localStorage.setItem((key === 'settings' ? 'gl1.' : 'gl2.4.') + key, JSON.stringify(val))
+    localStorage.setItem((key === 'settings' ? 'gl1.' : 'gl2.5.') + key, JSON.stringify(val))
     return true
   } catch {
     return false
@@ -158,7 +158,7 @@ const app = {
     ${btn('options', icon('settings') + '游戏设置', 'menulink')}
    </div>
   </div>
-  <footer class="splashfoot"><span><i class="light"></i> 单人战役　<span class="muted">/　战术即时战略</span></span>${dl}<span class="mono version">GL–01　 /　 V 2.4</span></footer></main>`
+  <footer class="splashfoot"><span><i class="light"></i> 单人战役　<span class="muted">/　战术即时战略</span></span>${dl}<span class="mono version">GL–01　 /　 V 2.5</span></footer></main>`
   },
   restart() {
     let seed = this.save ? Math.floor(Math.random() * 85000) + 1000 : 337
@@ -547,7 +547,8 @@ const app = {
     <h3>07　贴身自卫与转移</h3><p>发现近敌时，徒步分队会打断等待或作业，优先开火。空弹、卡壳或来不及射击时，贴身可用枪托反击，标记为「搏」。挥击消耗体力，隔着障碍或对手躲开会落空。搬运伤员占用双手。补给车等到安全后交接。停火且未受击时，普通行进会逐步提速，压制、疲劳和负重会削弱提速。</p>
     <h3>08　自由施工</h3><p>在「推演部署」或战中战术图选「构筑工事」，选择沙袋墙、堑壕、拒马或防护网，拖线或点两端，检查工时、建材和位置。点「加入计划」再应用。工兵或有条件的步兵到场后开始施工，受压会暂停。取消未完工单可收回未用建材。</p>
     <h3>09　单兵</h3><p>动作诊断中的「单兵」显示队员各自的射界、携弹、伤势和行动。小队共用命令与射击节奏，队员依本地视野和体力选择掩护、机动、接替开火或救护。</p>
-    <h3>10　多线压力</h3><p>蓝方会按本方侦察与电台报告分路。佯攻需要人员和弹药。频繁传令留下无线电痕迹，另一条补给线可能遭到试探。撤空的区域只有被对方侦察复核后，才会改变其判断。</p>
+    <h3>10　相互反制</h3><p>参谋板的「博弈」页根据本方报告提示机会和可能暴露的习惯。试试轮换警戒、为车队补上护卫、转移接应点。对手必须重新观察才能判断变化。机动任务可选择等候火力准备，火力侦察可选隐蔽接近。采石场有三对同号地道口，徒步分队进洞后暂时失联，出洞时会留下声响。</p>
+    <h3>11　多线压力</h3><p>蓝方会按本方侦察与电台报告分路。佯攻需要人员和弹药。频繁传令留下无线电痕迹，另一条补给线可能遭到试探。撤空的区域只有被对方侦察复核后，才会改变其判断。</p>
     <p>战中从参谋查看敌情变化。战后「指挥复盘 → 对手决策」可核对哪份报告引发了调动、指令何时送达、哪支队伍脱离或停止进攻。</p>
     <div class="keygrid">${Object.entries({
       移动: '拖动 / WASD',

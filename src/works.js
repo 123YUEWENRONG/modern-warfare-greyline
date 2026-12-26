@@ -14,7 +14,7 @@ export const workTypes = Object.freeze({
 const point = (w, t = 0.5) => ({ x: w.x + (w.tx - w.x) * t, z: w.z + (w.tz - w.z) * t })
 const len = (w) => Math.hypot(w.tx - w.x, w.tz - w.z)
 const distance = (u, p) => Math.hypot(u.x - p.x, u.z - p.z)
-const live = (u) => !!u?.n && !u.wreck && !u.disabled
+const live = (u) => !!u?.n && !u.wreck && !u.disabled && !u.transit
 const pending = (w) => !['done', 'cancelled', 'destroyed'].includes(w.status)
 const refund = (w) => (w.progress > 0 ? Math.floor(w.cost * (1 - w.progress)) : w.cost)
 const cost = (spec, length) => Math.ceil(spec.supplies * length + 1)

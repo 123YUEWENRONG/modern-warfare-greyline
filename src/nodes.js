@@ -10,7 +10,7 @@ const phases = ['清剿', '排爆', '恢复', '警戒', '接网']
 const effects = ['中继已接通 · 延伸无线覆盖', '前送站开放 · 车辆就近装载', '接应点开放 · 伤员后送与重整']
 const d = (a, b) => Math.hypot(a.x - b.x, a.z - b.z)
 const pt = ({ x, z }) => ({ x, z })
-const live = (u) => u && u.n > 0 && !u.disabled && !u.wreck
+const live = (u) => u && u.n > 0 && !u.disabled && !u.wreck && !u.transit
 const line = (u) =>
   live(u) && ['rifle', 'reserve', 'scout', 'mg', 'sniper', 'at', 'apc', 'engineer'].includes(u.role) && !u.carry
 const free = (s, u) =>
@@ -46,10 +46,17 @@ function reviewed(p, base) {
   return a
 }
 export function initNodes(s, policy) {
+  s.junctions = Object.fromEntries(
+    ['AB', 'AC', 'BC'].map((key) => {
+      const [a, b] = [...key].map((code) => s.objectives['ABC'.indexOf(code)])
+      return [key, s.nav.free({ x: (a.x + b.x) / 2, z: (a.z + b.z) / 2 }, 0.6)]
+    }),
+  )
   s.network = [0, 1].map((side) => ({
     policy: reviewed(side ? null : policy, defaultPolicy(side ? 'ABC' : s.prioritySequence, s.doctrine[side])),
     posts: {},
     routes: [],
+    cuts: {},
     online: [],
     relay: null,
     depot: null,
@@ -117,6 +124,56 @@ function pause(s, o, why) {
   j.reason = why
   j.paused = true
 }
+// Physical segment control is resolved by the world. The affected side
+// receives a lost-link event only; no opponent ID or position is transmitted.
+export function crossing(s, a, b) {
+  return s.junctions[[a.code, b.code].sort().join('')]
+}
+export function checkCrossings(s) {
+  for (const [side, net] of s.network.entries()) {
+    if (net.lastCrossing === s.tick) continue
+    net.lastCrossing = s.tick
+    for (const key of ['AB', 'AC', 'BC']) {
+      if (![...key].every((code) => net.online.includes(code))) {
+        delete net.cuts[key]
+        continue
+      }
+      const p = crossing(s, byCode(s, key[0]), byCode(s, key[1]))
+      const nearby = s.units.filter(
+        (v) =>
+          line(v) && v.ammo > 0 && d(v, p) <= 5 && v.suppression < 0.55 && v.morale > 0.32 && s.nav.los(v, p),
+      )
+      const held =
+        !nearby.some((u) => u.side === side) &&
+        nearby.some((u) => {
+          const order = u.directive
+          if (
+            u.link < 0.28 ||
+            !order?.active ||
+            order.returning ||
+            !['probe', 'ambush', 'move', 'guard'].includes(order.kind)
+          )
+            return false
+          const mark = order.kind === 'ambush' ? order.route[0] : order.point
+          return mark && d(mark, p) < 6
+        })
+      const track = (net.cuts[key] ??= { held: 0, cut: false, ...p })
+      track.held = Math.max(0, Math.min(4, track.held + (held ? 0.5 : -1)))
+      const cut = track.held === 4 || (track.cut && track.held > 0)
+      if (cut !== track.cut) {
+        track.cut = cut
+        note(
+          s,
+          side,
+          '保障',
+          key + ' 联络路' + (cut ? '中断' : '恢复'),
+          cut ? '通路持续受阻，原因待侦察' : '中段已能通行',
+          cut ? '邻站协同减弱，考虑换线或警戒' : '恢复邻站协同',
+        )
+      }
+    }
+  }
+}
 function rebuild(s) {
   for (const [side, net] of s.network.entries()) {
     const list = s.objectives.filter(
@@ -124,7 +181,8 @@ function rebuild(s) {
     )
     net.online = list.map((o) => o.code)
     net.routes = []
-    for (const [i, o] of list.entries()) for (const v of list.slice(i + 1)) net.routes.push(o.code + v.code)
+    for (const [i, o] of list.entries())
+      for (const v of list.slice(i + 1)) if (!net.cuts[o.code + v.code]?.cut) net.routes.push(o.code + v.code)
     net.relay = list.find((o) => o.code === 'A') || null
     net.depot = list.find((o) => o.code === 'B') || null
     net.exit = list.find((o) => o.code === 'C') || null
@@ -181,6 +239,7 @@ export function relayGain(s, u) {
   if (!n.relay) return extra
   const k = b.previous ? b.cover : 1
   for (const code of n.online) {
+    if (code !== 'A' && n.cuts['A' + code]?.cut) continue
     const p = byCode(s, code)
     if (d(u, p) <= (24 + (n.online.length - 1) * 4) * (0.48 + 0.52 * k))
       return extra + (0.105 + (n.online.length - 1) * 0.025) * k * (s.nav.los(p, u, true) ? 1 : 0.68)
@@ -552,6 +611,7 @@ function assess(s, o) {
 export function updateNodes(s) {
   if (s.tick % 5 !== 0 && s.tick !== 1) return
   for (const code of s.prioritySequence) assess(s, byCode(s, code))
+  checkCrossings(s)
   rebuild(s)
 }
 export function runNodeWork(s, u, dt) {

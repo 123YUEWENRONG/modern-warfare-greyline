@@ -26,7 +26,7 @@ export const traceNames = Object.fromEntries(Object.entries(catalog).map(([k, v]
 const distance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z)
 const limit = (x, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, x))
 const mobile = (u) => ['supply', 'tow', 'apc'].includes(u.role)
-const alive = (u) => u.n > 0 && !u.disabled && !u.wreck
+const alive = (u) => u.n > 0 && !u.disabled && !u.wreck && !u.transit
 const fmt = (n) => Math.round(n * 100) + '%'
 const mayHide = new Set(['foot', 'snow', 'rut', 'drag', 'casing'])
 const lifetime = { radio: 8, noise: 6, smoke: 10 }

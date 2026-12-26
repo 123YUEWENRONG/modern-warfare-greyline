@@ -217,6 +217,19 @@ export function rateServices(s) {
           : !r.med
             ? '药品耗尽'
             : '空位 ' + (2 - b.beds.length) + ' / 2'
+    const cuts = Object.keys(n.cuts || {}).filter((key) => n.cuts[key].cut)
+    if (cuts.some((key) => key.includes('A')) && n.relay) {
+      b.cover *= 0.78
+      b.coverWhy = '联络路中断 · 中继受限'
+    }
+    if (cuts.some((key) => key.includes('B')) && n.depot) {
+      b.flow *= 0.58
+      b.flowWhy = '联络路中断 · 转运绕行'
+    }
+    if (cuts.some((key) => key.includes('C')) && n.exit) {
+      b.capacity *= 0.65
+      b.medWhy = '联络路中断 · 警戒不足'
+    }
     b.backlog = s.casualties.filter((c) => c.side === i && !c.evacuated && !c.dead).length
     b.held = b.cover >= cfg.minCoverage ? b.held + 1 : 0
     b.isolation = n.online.length && !s.network[1 - i].depot && !s.network[1 - i].relay ? b.isolation + 1 : 0

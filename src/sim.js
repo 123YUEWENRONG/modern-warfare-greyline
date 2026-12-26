@@ -1,3 +1,5 @@
+import { explanation, updateReadings } from './initiative.js'
+import { traverse } from './approach.js'
 import { serviceValue } from './opposition.js'
 import {
   initStaff,
@@ -409,6 +411,9 @@ export class Sim {
     this.nav.update()
     initWorks(this)
     initNodes(this, policy)
+    // Both are ordinary node SOPs available in the player's policy editor.
+    // Blue accepts the risks of local takeover until a cautious plan arrives.
+    this.network[1].policy.sop = 'field'
     this.plans = initSide((s) => defaultPlan(this, s))
     for (const s of [0, 1]) this.applyPlan(this.plans[s], s, true)
     initAtoms(this)
@@ -763,6 +768,21 @@ export class Sim {
         continue
       }
       const p = q.patch
+      if (
+        p.plan &&
+        ['auto', 'safe', 'field'].includes(p.plan.sop) &&
+        p.plan.sop !== this.network[s].policy.sop
+      ) {
+        this.network[s].policy.sop = p.plan.sop
+        note(
+          this,
+          s,
+          '协同',
+          '节点规程 · ' + (p.plan.sop === 'field' ? '就地抢通' : '等待工兵'),
+          p.plan.sop === 'field' ? '条件允许，恢复机会推进' : '保障承压，保护作业人员',
+          p.plan.sop === 'field' ? '允许现场步兵接替' : '排险与恢复改由工兵接手',
+        )
+      }
       if (p.plan && s) {
         for (const g of p.plan.groups)
           for (const id of g.ids) {
@@ -859,7 +879,7 @@ export class Sim {
       friends = this.units.filter((u) => u.side === s && live(u)),
       hq = friends.find((u) => u.role === 'hq'),
       o = this.orders[s]
-    const contacts = this.units.filter((u) => u.side !== s && (live(u) || u.disabled || u.wreck))
+    const contacts = this.units.filter((u) => !u.transit && u.side !== s && (live(u) || u.disabled || u.wreck))
     this.intel[s] = this.intel[s].filter((e) => {
       e.confidence = clamp(e.initial - (this.t - e.time) * B.watch.decay)
       return e.confidence > 0.04 && this.t - e.time < B.watch.expiry
@@ -870,6 +890,10 @@ export class Sim {
     const staff = this.staff[s]
     // Temporary repeaters are observed as stationary installations. Their
     // reports are separate from the unit roster and expire without updates.
+    const observedPatients = (staff.knowledge.patients = staff.knowledge.patients.filter(
+      (v) => this.t - v.time < 1,
+    ))
+    const patients = this.casualties.filter((v) => v.side !== s && !v.dead && !v.carrierId && !v.evacuated)
     const relayReports = (staff.knowledge.posts = staff.knowledge.posts.filter((e) => this.t - e.time < 6))
     const noisy = this.staff[1 - s].ew || (this.t > 30 && this.t % 78 < 57 && this.t % 78 >= 30)
     if (noisy !== cmd.ew) {
@@ -878,6 +902,14 @@ export class Sim {
     }
     const doctr = this.doctrine[s]
     for (const u of friends) {
+      if (u.transit) {
+        u.link = 0.08
+        u.seen = []
+        strength += fighter(u) ? u.n : 0
+        signal += u.link
+        resolve += u.morale
+        continue
+      }
       const dist = hq ? d(hq, u) : 100
       u.link = hq
         ? clamp(
@@ -940,6 +972,17 @@ export class Sim {
         )
       }
       if (!u.manual && !staff.quiet && u.link >= B.link.sync && u.suppression < 0.6 && u.morale > 0.3) {
+        // Wounded personnel supply evidence of a stalled handover, never a gun target.
+        for (const patient of patients) {
+          if (d(u, patient) > Math.min(14, range * 0.63) || !this.nav.los(u, patient)) continue
+          let seen = observedPatients.find((v) => v.id === patient.id)
+          if (!seen) observedPatients.push((seen = { id: patient.id, role: 'patient' }))
+          Object.assign(seen, copy(patient), {
+            time: this.t,
+            confidence: clamp(0.54 + u.link * 0.31 - (noisy ? 0.13 : 0)),
+            source: u.name,
+          })
+        }
         for (const post of this.staff[1 - s].posts) {
           if (
             !post.id ||
@@ -1036,12 +1079,31 @@ export class Sim {
         this.log(s, '航拍回传 · 目标区 ' + near.length + ' 处热源，等待前哨复核', 1)
       }
     }
+    const before = staff.knowledge.audit.windows
+    updateReadings(this, s, friends, note)
+    const solved = before.find(
+      (w) =>
+        this.t - w.time < 1 && !staff.knowledge.audit.windows.some((a) => w.ref === a.ref && w.kind === a.kind),
+    )
+    if (!s && solved && this.t >= (staff.lastAudit || 0)) {
+      const v = solved.kind === 'patient' ? null : friends.find((u) => u.id === solved.id)
+      note(
+        this,
+        s,
+        '研判',
+        '暴露风险变化 · ' + (v?.name || '现场'),
+        explanation[solved.kind][0] + '，条件已变化',
+        '仅限我方自查，对手仍可能记得旧位置',
+        v,
+      )
+      staff.lastAudit = this.t + 12
+    }
   }
   smoke(u, p) {
     return startSmoke(this, u, p)
   }
   hit(u, damage, attacker = null, melee = false) {
-    if (!live(u)) return
+    if (!live(u) || u.transit) return
     const s = u.side
     if (u.shiftWatch?.failed && this.t <= u.shiftWatch.until && d(u, u.shiftWatch) < 2.1) {
       event(
@@ -1142,7 +1204,7 @@ export class Sim {
     let count = 0
     for (const u of this.units) {
       const r = d(p, u)
-      if (!live(u) || r > radius) continue
+      if (!live(u) || u.transit || r > radius) continue
       const cover = this.nav.cover(u, p),
         surface = (1 - cover * 0.53) * (this.nav.los(u, p, true) ? 1 : 0.3)
       const damage = (fpv ? 88 : rocket ? 58 : 84) * (1 - (0.82 * r) / radius) * surface
@@ -1220,6 +1282,15 @@ export class Sim {
     const mortar = r.shells > 0 && teams.find((u) => u.role === 'mortar')
     const pilot = o.fpv && r.drones > 0 && teams.find((u) => u.role === 'fpv' && u.seen.length === 0)
     if (!mortar && !pilot) return
+    const preparations = this.units.filter(
+      (v) =>
+        v.side === s &&
+        live(v) &&
+        v.link >= 0.35 &&
+        v.directive?.active &&
+        v.directive.prepUntil &&
+        !v.directive.prepared,
+    )
     let choice,
       best = 0
     for (const e of sight) {
@@ -1232,7 +1303,9 @@ export class Sim {
       if (type === 'fpv' && pilot?.manual && !preferred) continue
       const unit = type === 'fpv' ? pilot : mortar
       if (!unit || !this.safe(s, e, type) || (type === 'mortar' && d(unit, e) < 13)) continue
+      const prepared = preparations.some((v) => d(e, v.directive.point) < 13)
       const weight =
+        (prepared ? 14 : 0) +
         priority +
         (preferred ? 30 : 0) +
         (corrected ? 11 : 0) +
@@ -1955,6 +2028,7 @@ export class Sim {
     })
   }
   runUnit(u) {
+    if (traverse(this, u, dt, note)) return
     const s = u.side,
       c = this.command[s],
       o = this.orders[s],

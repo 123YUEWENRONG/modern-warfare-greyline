@@ -480,6 +480,8 @@ function drawBase(c, map, mode) {
       gridColor,
       0.72,
     )
+  for (const { a, b } of map.tunnels || [])
+    for (const v of [a, b]) disc(X(v.x), Y(v.z), 4.3, '#182627', '#96ead3', 1.7)
   if (mini) return
   for (let i = 1; i < cols; i++) {
     text(String(i + 31), (i * W) / cols, 9, dim, 8, 500, 'center', null, true)

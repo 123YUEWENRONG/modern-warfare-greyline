@@ -37,7 +37,8 @@ function prop(key, seed = 0) {
   for (let c of String(key)) n = (Math.imul(n, 16777619) ^ c.charCodeAt(0)) >>> 0
   return (Math.imul(n ^ (n >>> 16), 2246822519) >>> 0) / 4294967296
 }
-const team = (s, u) => s.units.filter((v) => v.side === u.side && v.n > 0 && !v.disabled && !v.wreck)
+const team = (s, u) =>
+  s.units.filter((v) => v.side === u.side && v.n > 0 && !v.disabled && !v.wreck && !v.transit)
 const field = (s, u) => s.bases[u.side]
 const rsrc = (s, u) => s.resources[u.side]
 const orders = (s, u) => s.orders[u.side]

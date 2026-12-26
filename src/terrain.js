@@ -962,6 +962,20 @@ function roadFurniture(g, paint, R) {
 }
 function traces(g, map, P, R, low) {
   const { line, stain } = P
+  // Original mine adits. Portal lintels, concrete jambs, dark recesses and hazard stripes.
+  for (const { a, b } of map.tunnels || [])
+    for (const p of [a, b]) {
+      const { x, z } = p,
+        sign = p === a ? 1 : -1
+      g.box(x + sign * 0.54, 1, z, 0.53, 2.05, 2.9, 0x1a1918)
+      g.box(x, 2.12, z, 1.85, 0.35, 3.65, 0x898075)
+      g.box(x - sign * 0.8, 0.04, z, 2.7, 0.08, 2.7, 0x574539)
+      for (const w of [-1, 1]) {
+        g.box(x, 1, z + w * 1.55, 1.72, 2, 0.42, 0x877768)
+        for (let j = 0; j < 4; j++)
+          g.box(x - sign * 0.9, 0.27 + j * 0.42, z + w * 1.55, 0.18, 0.26, 0.33, j % 2 ? 0xf2b347 : 0x2b2924)
+      }
+    }
   for (let { x, z, r } of map.craters) {
     for (let j = 0; j < (low ? 12 : 34); j++) {
       let a = R(0, tau),

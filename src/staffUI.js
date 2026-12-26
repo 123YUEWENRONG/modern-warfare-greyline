@@ -1,3 +1,6 @@
+import { crossing } from './nodes.js'
+import { explanation } from './initiative.js'
+import { infiltration } from './approach.js'
 import { friendly, hostile } from './factions.js'
 import {
   actions,
@@ -152,7 +155,15 @@ export function introduction(app) {
       '<li><b>分配兵力</b>　「推演」可以框选编组、画路线、设置出发时间或修工事。红色为我方，蓝色为已发现的敌军，橙色为目标。敌军位置会随视野和报告过期而丢失。</li>' +
       '<li><b>判断是否介入</b>　按 T 或点「参谋」。优先看风险和代价。普通任务交给分队自主执行。需要纠偏时，选「小队指令」和兵种，在图上点选或画线，检查代价再发送。时钟恢复后才会传令。</li>' +
       '<li><b>复核</b>　每隔约 40 秒查看保障条。态势板能追查指令为何延迟。战报点「指挥复盘」比较改令前后的记录。按 I 或打开通信中的动作诊断可查看单兵。</li></ol>' +
-      '<details open><summary>常用词</summary>' +
+      '<details open><summary>对手如何判断你的部署</summary>' +
+      p(
+        '打开参谋 → 博弈。左侧检查自己是否反复经过同一路段、长时间没有轮换，右侧只列本方侦察员能复核的机会。换防、后送、护卫和改线会改变下次观察。报告会过期，推断可能错误。',
+      ) +
+      p(
+        '机动可等候火力准备。火力侦察选隐蔽接近后点一个终点，可优先借道采石场地道。地道单线通行，进洞失联，出洞有声响。封烟会占用带宽和库存，也会遮住我方视野。',
+      ) +
+      '</details>' +
+      '<details><summary>常用词</summary>' +
       p(
         'L1　任务式指挥，指定目标和规程。<br>L2　短时改变一个小队的任务。<br>L3　仅体验模式，短时手动接管。<br>交战规则（ROE）　何时允许开火。<br>常设规程（SOP）　无人干预时如何处理。<br>带宽　能同时传多少命令与协同请求。<br>注意力　干预越密集，其他方向越容易延误。<br>穿越机（FPV）　可侦察和打击的无人机。<br>战后复盘（AAR）　回看行动、原因与结果。',
       ) +
@@ -212,6 +223,64 @@ function overview(s) {
     ]
       .map(([k, v]) => '<span>' + k + ' <b>' + v + '</b></span>')
       .join('') +
+    '</div>'
+  )
+}
+function contest(s) {
+  const k = s.staff[0].knowledge
+  const mapName = (w) => s.objectives.reduce((a, v) => (distance(v, w) < distance(a, w) ? v : a))
+  const show = (w, own) => {
+    const t = mapName(w)
+    const u = own && w.kind !== 'patient' ? s.units.find((v) => v.side === 0 && v.id === w.id) : null
+    const label = (u ? u.name + ' · ' : '') + explanation[w.kind][0]
+    return (
+      '<article class="sf-read">' +
+      heading2(label, own ? Math.floor(w.age) + ' 秒' : '置信 ' + percent(w.confidence)) +
+      p(
+        t.code +
+          ' ' +
+          t.name +
+          ' 附近　' +
+          (own ? '本方自查' : (w.source || '观察报告') + ' · ' + Math.ceil(s.t - w.time) + ' 秒前'),
+      ) +
+      p(own ? explanation[w.kind][1] : explanation[w.kind][2] + '。仍须现场确认。', 'sf-choice') +
+      (own && living(u) ? button('edit/' + u.id, '编辑 ' + u.name + ' 的意图') : '') +
+      '</article>'
+    )
+  }
+  const audit = k.audit.windows.slice(0, 6),
+    intel = k.readings.windows.slice(0, 6)
+  return (
+    '<div class="sf-col sf-audit">' +
+    heading('我方暴露风险', '自查 · 未必已被发现') +
+    (audit.map((w) => show(w, true)).join('') ||
+      p('还没有持续暴露的迹象。孤立、固定警戒和反复运输需要一段时间才能判断。')) +
+    heading('联络路', '菱形中点 · 持续控制 4 秒') +
+    ['AB', 'AC', 'BC']
+      .map((key) =>
+        p(
+          key +
+            '　' +
+            (s.network[0].cuts[key]?.cut
+              ? '中断，需现场复核'
+              : s.network[0].routes.includes(key)
+                ? '畅通'
+                : '两端尚未同时接网'),
+        ),
+      )
+      .join('') +
+    p(
+      '将伏击阵位、警戒中心或侦察与机动终点设在联络路中段。分队到场、通联有效且未被压制时，可阻断无人保护的通路。抵达警戒或压退对手可恢复。',
+    ) +
+    heading('反制手段') +
+    p('换防需要新队到位。派护卫会从别处抽走兵力。改线延长补给往返，静默也会削弱己方通信。') +
+    '</div><div class="sf-col sf-scout">' +
+    heading('可利用的机会', '仅据我方观察') +
+    (intel.map((w) => show(w, false)).join('') || p('暂无足够的重复观察。可在小队指令中安排侦察。')) +
+    heading('协同与机动') +
+    p('机动 → 火力准备。先等火力复核，失败则改为自主前进。') +
+    p('火力侦察 → 接近方式。点一个终点自动比较隐蔽路线，多点时按手绘路线执行。') +
+    (s.map.tunnels ? p('地图青色同号洞口相连。步兵进洞会失联，守住出口可反制。', 'sf-choice') : '') +
     '</div>'
   )
 }
@@ -394,6 +463,32 @@ function renderMap(el, s, u, d) {
     c.lineWidth = 2.3
     c.stroke()
   }
+  for (const key of ['AB', 'AC', 'BC']) {
+    const [a, b] = [...key].map((code) => s.objectives.find((o) => o.code === code))
+    const mid = crossing(s, a, b),
+      color = s.network[0].cuts[key]?.cut ? '#ff9864' : '#b1c0c9'
+    c.setLineDash([2, 5])
+    line([a, mid, b], color + '66')
+    c.setLineDash([])
+    c.save()
+    c.translate(X(mid), Y(mid))
+    c.rotate(Math.PI / 4)
+    c.fillStyle = '#13242b'
+    c.strokeStyle = color
+    c.fillRect(-4, -4, 8, 8)
+    c.strokeRect(-4, -4, 8, 8)
+    c.restore()
+    text(X(mid) + 6, Y(mid) + 6, key, color)
+  }
+  for (const { id, a, b } of s.map.tunnels || []) {
+    c.setLineDash([3, 5])
+    line([a, b], '#93e9ce88')
+    c.setLineDash([])
+    for (const v of [a, b]) {
+      spot(v, 4, '#89e7c5')
+      text(X(v) - 5, Y(v) - 6, '洞' + id, '#89e7c5')
+    }
+  }
   for (const o of s.objectives) {
     spot(o, 14, '#f39b3533')
     text(X(o) - 20, Y(o) - 12, o.code + ' ' + o.label, o.online ? '#96efbe' : '#ffb973')
@@ -426,7 +521,12 @@ function renderMap(el, s, u, d) {
       c.fillStyle = '#ffce5744'
       c.fill()
     }
-    line([u, ...d.route], '#f8c46d')
+    const preview =
+      d.kind === 'probe' && d.approach && d.route.length === 1
+        ? infiltration(s, u, d.route[0], d.approach)
+        : null
+    line([u, ...(preview?.route || d.route)], '#f8c46d')
+    if (preview) for (const v of preview.route.slice(0, -1)) spot(v, 4, '#96ead3')
     d.route.forEach((v, i) => {
       spot(v, 6, '#ffbd64')
       text(X(v) - 3, Y(v) - 8, '' + (i + 1), '#ffbf71')
@@ -459,6 +559,9 @@ export function openStaff(app, uid) {
       disposal: 'inspect',
       station: 'auto',
       urgent: false,
+      prepare: false,
+      approach: kind === 'probe' ? 'cover' : '',
+      screen: false,
       subject: first?.id,
       item: first && !first.role ? 'body' : 'vehicle',
       code: Object.keys(s.network[0].policy.modes).find((k) => s.network[0].policy.modes[k] === 'block'),
@@ -532,6 +635,40 @@ export function openStaff(app, uid) {
         d.kind,
       ) +
       p(a.hint, 'sf-choice') +
+      (d.kind === 'move' && !d.assist
+        ? pick(
+            'prepare',
+            '火力准备',
+            [
+              [0, '即刻前进'],
+              [1, '先等支援 · 最多 6 秒'],
+            ],
+            +d.prepare,
+          ) + (d.prepare ? p('授权、弹药与射界仍须复核。已有弹药在途时等到落点。') : '')
+        : '') +
+      (d.kind === 'probe'
+        ? pick(
+            'approach',
+            '接近方式',
+            [
+              ['', '沿手绘路线'],
+              ['cover', '隐蔽接近 · 自动比较'],
+              ['surface', '仅地面掩护'],
+              ...(s.map.tunnels && u.role !== 'apc' ? [['tunnel', '优先穿地道']] : []),
+            ],
+            d.approach,
+          ) +
+          pick(
+            'screen',
+            '遇敌封烟',
+            [
+              [0, '不额外投烟'],
+              [1, '允许 · 1 烟幕和 1 带宽'],
+            ],
+            +d.screen,
+          ) +
+          p('单点自动选路，多点保留原线。地道内无法通信或开火。')
+        : '') +
       (subj
         ? pick(
             'subject',
@@ -663,6 +800,8 @@ export function openStaff(app, uid) {
           : ['contact', 'none', 'ally', 'repair', 'loot'].includes(a.aim)
             ? '以所选对象为准'
             : route.length + ' 点 · 折线 ' + Math.round(len) + ' 米'
+    if (d.kind === 'probe' && d.approach && route.length === 1)
+      $('#sf-range').textContent = '预估 · ' + infiltration(s, u, route[0], d.approach).label
     const delay = b.attention < price.cost || s.band[0] < price.slots ? ' · 需排队' : ''
     $('#sf-bottom').innerHTML =
       '<div><b>注意力 −' +
@@ -730,6 +869,7 @@ export function openStaff(app, uid) {
       '<div class="sf-head"><div class="sf-tabs">' +
       [
         ['risk', '态势'],
+        ['contest', '博弈'],
         ['edit', '小队指令'],
         ['log', '收发记录'],
         ['roles', '职责'],
@@ -755,28 +895,30 @@ export function openStaff(app, uid) {
       '">' +
       (tab === 'edit'
         ? editor()
-        : tab === 'log'
-          ? logPage(s)
-          : tab === 'roles'
-            ? '<div class="sf-col">' +
-              heading('职责速查', '点选后编辑小队意图') +
-              units
-                .map((v) => button('edit/' + v.id, '<b>' + asRole(v) + '</b>　' + plain[v.role], 'sf-role'))
-                .join('') +
-              '</div><div class="sf-col">' +
-              heading('指挥分层') +
-              p('L1 · 任务式指挥。平时让部队按已有计划执行。') +
-              p(
-                'L2 · 需要调整时只改一个小队。命令在恢复时钟后传递。窗口结束回归自主，已挂接的拖车和搬运中的伤员继续交接。',
-              ) +
-              p('L3 · 仅战前开启的单机辅助局可用。选择支持的狙击、工程、车辆、无人机或搬运任务，再选接管。') +
-              p(
-                '执行 → 犹豫 → 保守 → 自保。失联、受压和指挥负荷会导致降级。主动干预将延迟其他命令和火力复核。',
-              ) +
-              p('地图标注包含已知障碍和近期报告。情报过期不会揭示目标实时位置。') +
-              button('guide', '查看游戏介绍') +
-              '</div>'
-            : risk(s) + cards(s)) +
+        : tab === 'contest'
+          ? contest(s)
+          : tab === 'log'
+            ? logPage(s)
+            : tab === 'roles'
+              ? '<div class="sf-col">' +
+                heading('职责速查', '点选后编辑小队意图') +
+                units
+                  .map((v) => button('edit/' + v.id, '<b>' + asRole(v) + '</b>　' + plain[v.role], 'sf-role'))
+                  .join('') +
+                '</div><div class="sf-col">' +
+                heading('指挥分层') +
+                p('L1 · 任务式指挥。平时让部队按已有计划执行。') +
+                p(
+                  'L2 · 需要调整时只改一个小队。命令在恢复时钟后传递。窗口结束回归自主，已挂接的拖车和搬运中的伤员继续交接。',
+                ) +
+                p('L3 · 仅战前开启的单机辅助局可用。选择支持的狙击、工程、车辆、无人机或搬运任务，再选接管。') +
+                p(
+                  '执行 → 犹豫 → 保守 → 自保。失联、受压和指挥负荷会导致降级。主动干预将延迟其他命令和火力复核。',
+                ) +
+                p('地图标注包含已知障碍和近期报告。情报过期不会揭示目标实时位置。') +
+                button('guide', '查看游戏介绍') +
+                '</div>'
+              : risk(s) + cards(s)) +
       '</div><div id="sf-bottom"><div><b>额外延迟 +' +
       lag(s, 0).toFixed(1) +
       ' 秒</b><small>在途 ' +
@@ -803,7 +945,7 @@ export function openStaff(app, uid) {
     else if (k === 'subject') {
       d.subject = +v
       d.item = subjects(s, u, d.kind).find((a) => a.id === +v)?.role ? 'vehicle' : 'body'
-    } else if (k === 'assist' || k === 'urgent') {
+    } else if (['assist', 'urgent', 'screen', 'prepare'].includes(k)) {
       d[k] = !!+v
       if (d.assist) d.wait = 0
     } else d[k] = ['wait', 'seconds', 'angle'].includes(k) ? +v : v
@@ -890,6 +1032,7 @@ export function staffReport(app) {
       button('own', '我方指挥', 'on') +
       button('service', '保障变化') +
       button('enemy', '对手决策') +
+      button('review', '博弈转折') +
       '</div><div id="sf-reviews"></div></div>',
     'staffReport',
   )
@@ -899,6 +1042,16 @@ export function staffReport(app) {
     $('#sf-reviews').innerHTML =
       rows
         .map((e, i) => {
+          if (k === 'review') {
+            if (!['评估', '研判', '机动', '协同', '反击', '止损', '降级', '恢复'].includes(e.status)) return ''
+            return button(
+              'jump/' + i,
+              heading2(clock(e.t) + '　' + (e.side ? '蓝方' : '红方') + ' · ' + e.title, e.status) +
+                p(e.reason + ' → ' + e.result) +
+                delta(e),
+              'sf-review-row',
+            )
+          }
           if (k === 'enemy' ? !e.side : e.side || ['保障', '封锁'].includes(e.status) !== (k === 'service'))
             return ''
           return button(

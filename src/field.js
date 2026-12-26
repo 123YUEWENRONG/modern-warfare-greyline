@@ -9,7 +9,7 @@ import { weapons } from './doctrine.js'
 const dist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z)
 const clamp = (n, min = 0, max = 1) => Math.max(min, Math.min(max, n))
 const vehicle = (u) => ['apc', 'tow', 'supply'].includes(u.role)
-const valid = (u) => u && u.n && !u.wreck && !u.disabled
+const valid = (u) => u && u.n && !u.wreck && !u.disabled && !u.transit
 const pos = (u) => ({ x: u.x, z: u.z })
 const firing = new Set(['single', 'short', 'long'])
 const jobs = new Set(['melee', 'jam', 'barrel', 'reload', 'switchAmmo', 'setup', 'camo', 'smoke', ...firing])
@@ -262,6 +262,7 @@ export function arm(s, u, target, ready) {
 export function fired(s, u, t, shot) {
   const mode = shot.id
   const spend = Math.min(u.mag, u.ammo, mode === 'long' ? 2 : 1)
+  if (u.directive?.active && ['move', 'probe'].includes(u.directive.kind)) u.directive.rounds += spend
   if (u.directive?.kind === 'feint' && u.directive.active) {
     const stats = s.staff[u.side].pressureStats
     if (!u.directive.rounds && spend) stats.chains++

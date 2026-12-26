@@ -220,7 +220,7 @@ export class Nav {
           })
       }
       for (const u of s.units || []) {
-        if (u.side !== side || !u.n || u.disabled) continue
+        if (u.side !== side || !u.n || u.disabled || u.transit) continue
         disc(u, vehicle(u) ? 4.2 : 2.9, (i, d) => {
           traffic[i] += 1 - d
         })
@@ -345,6 +345,7 @@ export class Nav {
     }
   }
   los(a, b, ignoreSmoke = false) {
+    if (a.transit || b.transit) return false
     const x = a.x,
       z = a.z,
       v = b.x - x,
@@ -672,7 +673,7 @@ export class Nav {
     let bias = 0,
       yielding = 1
     for (const other of this.sim.units || []) {
-      if (other === u || !other.n || other.disabled || other.wreck) continue
+      if (other === u || other.transit || !other.n || other.disabled || other.wreck) continue
       const ex = other.x - u.x,
         ez = other.z - u.z
       const safe = (v ? 1.62 : 1.04) + (vehicle(other) ? 1.62 : 1.04)

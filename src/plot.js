@@ -267,6 +267,13 @@ export function plot(b) {
         line(path, '#7ee8bf', 1.5, [7, 4])
       }
   }
+  for (const { a, b, id } of s.map?.tunnels || []) {
+    if (sheet === 'route') line([pr(a), pr(b)], '#9ce7cb', 1.4, [4, 5])
+    for (const v of [a, b]) {
+      const p = pr(v, 2.4)
+      if (p.x > 0 && p.y > 45 && p.x < W && p.y < H) label(p.x, p.y, '洞 ' + id, '#9ce7cb')
+    }
+  }
   for (const obj of goals) {
     const col = obj.blocked ? '#e2adff' : obj.online ? '#7ee8bf' : obj.taken ? friendly : gold
     disc(obj, 9, col + 'c8', 1.4, col + '0b', [8, 5])

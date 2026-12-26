@@ -5,7 +5,7 @@ import { serviceBase } from './nodes.js'
 import { unsafeHandoff } from './contact.js'
 import { event } from './atoms.js'
 const range = (a, b) => Math.hypot(a.x - b.x, a.z - b.z)
-const live = (u) => u.n && !u.disabled && !u.wreck
+const live = (u) => u.n && !u.disabled && !u.wreck && !u.transit
 // A truck can hear a nearby runner directly, even with the relay offline.
 // Distant requests need both ends of the radio link.
 const linked = (s, a, b) =>
@@ -201,7 +201,7 @@ export function resupply(s, v, dt) {
       s.nav.move(
         v,
         q,
-        (s.network?.[side]?.depot && s.network[side].routes.length ? 5.1 : 4.6) *
+        (s.network?.[side]?.depot && s.network[side].routes.some((key) => key.includes('B')) ? 5.1 : 4.6) *
           (task?.urgent ? 1.12 : 1) *
           (hazard ? 0.65 : 1),
         dt,

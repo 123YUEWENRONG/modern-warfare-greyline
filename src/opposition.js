@@ -1,3 +1,4 @@
+import { applyReads, posture, protection, thresholds } from './initiative.js'
 // The planner consumes a copy of its own radio picture. No access to the
 // opposing roster, plans, attention, queue, storage or unobserved traces.
 import { actions, point, living, distance as d, note } from './command.js'
@@ -54,6 +55,7 @@ export function memory() {
     reserveAt: 0,
     threatAt: 0,
     watch: 0,
+    rear: {},
   }
 }
 // Both forces use the same sight-based value of a reported service asset.
@@ -105,7 +107,10 @@ export function picture(s, i, units) {
       .filter((u) => line(u) && living(u) && u.link > 0.32 && d(u, site) < 14 && u.ammo > 0)
       .reduce((a, u) => a + (1 - u.suppression) * u.morale, 0)
   }
-  return { sites, reports, clues, link, t: s.t, base: point(s.bases[i]), morale: c.morale }
+  const windows = s.staff[i].knowledge.readings.windows
+    .filter((v) => s.t - v.time < thresholds.window)
+    .map((v) => ({ ...v }))
+  return { sites, reports, clues, windows, link, t: s.t, base: point(s.bases[i]), morale: c.morale }
 }
 // Pure tactical assessment: only the public geography and received packet
 // contents cross this boundary. Silence without a local observer proves nothing.
@@ -196,7 +201,12 @@ export function assess(frame, m) {
     r.heat = a.radio + Math.min(1.6, r.mass * 0.31)
     r.dependency = r.benefit + a.use * 0.62
     r.gap = (r.weak ? 2 : 0) + (r.vacated ? 2.5 : 0)
-    r.cost = Math.max(0, r.guards - r.support) * 0.9 + (m.failed[r.code] > t ? 8 : 0)
+    const screens = r.asset
+      ? reports
+          .filter((e) => e.id !== r.asset.id && !value[e.role] && d(r.asset, e) < 11)
+          .reduce((a, e) => a + e.confidence, 0)
+      : 0
+    r.cost = Math.max(0, r.guards - r.support) * 0.9 + screens * 1.4 + (m.failed[r.code] > t ? 14 : 0)
     r.score =
       r.dependency +
       Math.min(3, r.clue) +
@@ -205,6 +215,7 @@ export function assess(frame, m) {
       r.gap -
       r.cost
   }
+  applyReads(rows, frame)
   const busy = [...rows].sort((a, b) => b.heat - a.heat)[0]
   const concentrated =
     busy.history.radio >= 0.43 &&
@@ -213,7 +224,7 @@ export function assess(frame, m) {
   let main = sorted[0]
   if (m.main && t < m.commit) {
     const old = rows.find((r) => r.code === m.main)
-    if (old && old.score + 5 >= main.score) main = old
+    if (old && !(m.failed[old.code] > t) && old.score + 5 >= main.score) main = old
   }
   const others = rows.filter((r) => r !== main)
   const flankScore = (r) =>
@@ -238,28 +249,32 @@ export function assess(frame, m) {
     // road. No destination or movement order is ever read from the other side.
     const other = sorted.find((v) => v !== r && !v.vacated) || main
     const cutoff = { x: (r.x + other.x) * 0.5, z: (r.z + other.z) * 0.5 }
-    r.aim = goal(r.vacated ? cutoff : r.asset || (route && t - route.at < 17 ? route : r.trace || behind))
+    if (r.vacated) r.cutKey = [r.code, other.code].sort().join('')
+    r.aim = goal(
+      r.vacated ? cutoff : r.intercept || r.asset || (route && t - route.at < 17 ? route : r.trace || behind),
+    )
     r.why = r.vacated
       ? '目视确认撤空，转向联络路'
-      : r.weak
-        ? '警戒报告转弱'
-        : r.asset && value[r.asset.role]
-          ? functionsByRole[r.asset.role] + ' · 置信 ' + Math.round(r.asset.confidence * 100) + '%'
-          : route && t - route.at < 17
-            ? '补给车近期轨迹'
-            : r.recent
-              ? '本站掉线，反击窗口'
-              : r.trace
-                ? '可疑痕迹，先侦察'
-                : r.mass
-                  ? '目视接触'
-                  : '未确认，前出搜索'
+      : r.readReason ||
+        (r.weak
+          ? '警戒报告转弱'
+          : r.asset && value[r.asset.role]
+            ? functionsByRole[r.asset.role] + ' · 置信 ' + Math.round(r.asset.confidence * 100) + '%'
+            : route && t - route.at < 17
+              ? '补给车近期轨迹'
+              : r.recent
+                ? '本站掉线，反击窗口'
+                : r.trace
+                  ? '可疑痕迹，先侦察'
+                  : r.mass
+                    ? '目视接触'
+                    : '未确认，前出搜索')
   }
   return { rows, main, flank, spare, concentrated, busy }
 }
 
-function orderTeam(s, i, u, kind, site, route, seconds, reason) {
-  const intent = { uid: u.id, kind, code: site.code, route: route.map(goal), seconds }
+function orderTeam(s, i, u, kind, site, route, seconds, reason, extra = {}) {
+  const intent = { uid: u.id, kind, code: site.code, route: route.map(goal), seconds, ...extra }
   s.order({ directive: intent }, i)
   const q = s.queue.at(-1)
   note(
@@ -293,19 +308,35 @@ function changeFront(s, i, m, view, profile, now) {
     Number(flank.vacated) +
     Number(main.vacated) +
     Number(concentrated) +
-    Number(flank.benefit > 2.5)
-  if (m.front === key || now < m.nextPlan) return false
+    Number(flank.benefit > 2.5) +
+    (main.read?.kind || '') +
+    (flank.read?.kind || '') +
+    Number(m.limited) +
+    Number(s.orders[i].reserve)
+  if (m.front === key || (now < m.nextPlan && !(m.failed[m.main] > now && main.code !== m.main))) return false
   const groups = structuredClone(s.plans[i].groups)
+  const reserve = s.units.find((u) => u.side === i && u.role === 'reserve' && living(u))
+  if (reserve) {
+    const target = groups.find((g) => g.key === (s.orders[i].reserve ? 'a' : 'b'))
+    if (target) {
+      for (const g of groups) g.ids = g.ids.filter((id) => id !== reserve.id)
+      target.ids.push(reserve.id)
+    }
+  }
   for (const g of groups) {
     const site = g.key === 'b' ? flank : main
-    const sweep = site.vacated || (g.key === 'b' && (concentrated || site.benefit > 2.5))
+    const sweep =
+      site.vacated ||
+      (!!site.read && ['a', 'b'].includes(g.key) && !m.limited) ||
+      (g.key === 'b' && (concentrated || site.benefit > 2.5))
     g.goal = point(sweep ? site.aim : site)
     g.style = g.key === 'b' ? 'flank' : g.key === 'a' ? (main.cost > 1.4 ? 'steady' : 'assault') : 'auto'
+    if (m.limited) g.style = 'steady'
     g.auto = false
     g.mission = 'take'
     g.route = []
   }
-  s.order({ plan: { groups } }, i)
+  s.order({ plan: { groups, sop: m.limited ? 'safe' : 'field' } }, i)
   m.front = key
   m.main = main.code
   m.flank = flank.code
@@ -348,6 +379,38 @@ export function opposing(s, i = 1) {
   const view = assess(frame, m),
     { main, flank, spare, rows, busy, concentrated } = view
   if (s.queue.some((q) => q.side === i)) return
+  const stance = posture(frame, units, s.resources[i], s.network[i])
+  if (!!m.limited !== stance.limited) {
+    m.limited = stance.limited
+    note(
+      s,
+      i,
+      m.limited ? '降级' : '恢复',
+      m.limited ? '进攻转为稳扎' : '恢复主动分路',
+      stance.reason || '链路、物资和士气已恢复',
+      m.limited ? '缩短推进距离，优先保障，暂缓第三路' : '重新评估两翼',
+    )
+  }
+  const signature = rows
+    .filter((p) => p.read)
+    .map((p) => p.code + ':' + p.read.kind)
+    .join('-')
+  if (signature !== m.lastRead && now >= (m.readAt || 0)) {
+    if (signature || m.lastRead)
+      note(
+        s,
+        i,
+        '研判',
+        '观察变化 · 主攻 ' + main.code,
+        rows
+          .filter((p) => p.read)
+          .map((p) => p.code + ' ' + p.readReason)
+          .join('，') || '接应、换防、位移或报告过期',
+        rows.map((p) => p.code + ' 净收益 ' + p.score.toFixed(1)).join('　'),
+      )
+    m.lastRead = signature
+    m.readAt = now + 6
+  }
   const engaged = units.filter((u) => u.directive)
   const free = units.filter((u) => ready(u, s) && !u.directive && !(m.cool[u.id] > now))
   const reserve = units.find((u) => u.role === 'reserve')
@@ -404,8 +467,46 @@ export function opposing(s, i = 1) {
     pullBack(s, i, rescue, m, nearest(rescue, rows), '高价值分队受威胁，保全人员和装备')
     return
   }
+  const exposed = protection(frame, units, s.network[i], m.rear, now)
+  if (
+    exposed &&
+    b.attention >= 20 &&
+    !engaged.some((u) => ['guard', 'escort'].includes(u.directive.kind)) &&
+    now >= (m.protectAt || 0)
+  ) {
+    const group =
+      engaged.length < s.limits.count
+        ? free
+        : engaged.filter((u) => u.directive.kind === 'feint' && ready(u, s) && exposed.risk > 1.8)
+    const escort = group
+      .filter((u) => line(u) && u.role !== 'apc' && (u.role !== 'reserve' || s.orders[i].reserve))
+      .sort((a, b) => d(a, exposed.p) - d(b, exposed.p))[0]
+    if (escort) {
+      const kind = exposed.subject ? 'escort' : 'guard'
+      orderTeam(
+        s,
+        i,
+        escort,
+        kind,
+        exposed,
+        [exposed.p],
+        22,
+        exposed.title + ' 面临威胁 · 抽调前线警戒',
+        exposed.subject ? { subject: exposed.subject } : {},
+      )
+      m.rear[exposed.title] = now + 23
+      m.protectAt = now + 12
+      return
+    }
+  }
+  const opportunity =
+    !m.limited && !!main.read && main.score > 7 && main.support >= 0.4 && signal > 0.34 && reserve?.ammo >= 5
   if (reserve && reserve.link > 0.32 && now >= m.reserveAt) {
-    if (!s.orders[i].reserve && (danger >= profile.reserve || counter || cmd.strength < 7) && signal > 0.18) {
+    if (
+      !s.orders[i].reserve &&
+      (danger >= profile.reserve || counter || opportunity || cmd.strength < 7) &&
+      signal > 0.18
+    ) {
       s.order({ reserve: true }, i)
       m.reserveAt = now + 23
       note(
@@ -413,7 +514,11 @@ export function opposing(s, i = 1) {
         i,
         '反击',
         '投入预备队',
-        counter ? counter.code + ' 掉线，附近尚有兵力' : '威胁评分 ' + danger.toFixed(1),
+        counter
+          ? counter.code + ' 掉线，附近尚有兵力'
+          : opportunity
+            ? main.code + ' 出现突破机会，投入主攻组'
+            : '威胁评分 ' + danger.toFixed(1),
         '等待预备队确认',
         reserve,
         s.queue.at(-1).chain,
@@ -426,7 +531,7 @@ export function opposing(s, i = 1) {
       (reserve.morale < 0.44 ||
         reserve.ammo < 3 ||
         reserve.fatigue > 0.72 ||
-        (danger < 0.45 && !counter && cmd.strength > 6))
+        (danger < 0.45 && !counter && !opportunity && cmd.strength > 6))
     ) {
       s.order({ reserve: false }, i)
       m.reserveAt = now + 20
@@ -457,7 +562,8 @@ export function opposing(s, i = 1) {
     }
   }
   const changed = changeFront(s, i, m, view, profile, now)
-  const priority = concentrated || flank.vacated || flank.benefit > 2.2 || !!counter
+  const priority =
+    concentrated || !!flank.read || !!main.bypass || flank.vacated || flank.benefit > 2.2 || !!counter
   const second = counter && counter !== main && (!concentrated || counter !== busy) ? counter : flank
   const job = (kind) => engaged.find((u) => u.directive.kind === kind)
   let room = s.limits.count - engaged.length,
@@ -488,19 +594,30 @@ export function opposing(s, i = 1) {
       (kind === 'move' && u.role === 'apc' ? 9 : 0)
     const u = candidate.sort((a, b) => merit(a) - merit(b))[0]
     if (!u) return
-    const aim = point(site.aim)
+    const aim = point(s.junctions[site.cutKey] || site.aim)
     // Beyond the last report, approach in stages. A force with poor
     // communications must earn a closer observation before committing.
-    const reach = (16 + profile.initiative * 26) * (0.65 + 0.35 * frame.link)
+    const reach = (m.limited ? 0.53 : 1) * (16 + profile.initiative * 26) * (0.65 + 0.35 * frame.link)
     if (d(u, aim) > reach) {
       const step = reach / d(u, aim)
       aim.x = u.x + step * (aim.x - u.x)
       aim.z = u.z + step * (aim.z - u.z)
     }
-    const side = site.z > 0 ? 1 : -1
-    const route = raid ? [{ x: (u.x + aim.x) * 0.5, z: aim.z + side * 8 }, aim] : [aim]
-    const duration = limit(Math.ceil(d(u, aim) * 0.72) + (kind === 'feint' ? 17 : 22), 18, 55)
-    orderTeam(s, i, u, kind, site, route, duration, why)
+    const prepare =
+      kind === 'move' &&
+      !m.limited &&
+      s.orders[i].fire !== 'off' &&
+      cmd.fireReady <= now + 7 &&
+      (s.resources[i].shells || s.resources[i].drones) &&
+      frame.reports.some((v) => v.confidence > 0.64 && d(v, aim) < 13)
+    const extra =
+      kind === 'probe' || (kind === 'move' && site.bypass)
+        ? { approach: 'cover', screen: !m.limited && s.resources[i].smoke > 0, prepare: !!prepare }
+        : prepare
+          ? { prepare: true }
+          : {}
+    const duration = limit(Math.ceil(d(u, aim) * 0.72) + (kind === 'feint' ? 17 : raid ? 31 : 22), 18, 60)
+    orderTeam(s, i, u, kind, site, [aim], duration, why + (prepare ? ' · 火力准备' : ''), extra)
     room--
     money -= actions[kind].cost
     assignments.push({ uid: u.id, kind, code: site.code })
@@ -522,7 +639,10 @@ export function opposing(s, i = 1) {
       money >= actions.probe.cost &&
       (!job('probe') || job('probe') === old)
     ) {
-      orderTeam(s, i, old, 'probe', second, [second.aim], 27, second.why + ' · 转移侧翼压力')
+      orderTeam(s, i, old, 'probe', second, [second.aim], 27, second.why + ' · 转移侧翼压力', {
+        approach: 'cover',
+        screen: !m.limited,
+      })
       m.watch = now + profile.commit
       return
     }
@@ -534,6 +654,13 @@ export function opposing(s, i = 1) {
   // a raid that is already underway.
   const lead = busyCodes.includes(main.code) && !job('move') ? sideTarget : main
   if (!job('move')) add('move', lead, lead.why)
+  // An observed fixed screen is an opportunity for a second route, never
+  // permission to shoot. Put the flanking probe behind it and tie down
+  // the adjacent approach with a separate element.
+  if (main.bypass && !job('probe') && !job('move') && room > 0 && !m.limited && lead === main) {
+    const other = sideTarget
+    add('feint', other, '牵制邻线，观察固定警戒是否换防')
+  }
   const unused = () =>
     [spare, second, flank, main].find(
       (p) => !busyCodes.includes(p.code) && !assignments.some((a) => a.code === p.code),
@@ -553,7 +680,7 @@ export function opposing(s, i = 1) {
       add('probe', next, next.why + (concentrated ? ' · 另一方向电讯密集' : ''), true)
     else if (!job('feint')) add('feint', next, next.why + ' · 诱使对方分兵')
   }
-  if (room > 0 && profile.third && money > 25 && frame.link > 0.4) {
+  if (!m.limited && room > 0 && profile.third && money > 25 && frame.link > 0.4) {
     const hq = free.find((v) => v.role === 'hq' && v.deployed)
     if (hq && s.scenario.difficulty === 'hard' && concentrated && b.batteries > 0.42 && now >= (m.jamAt || 0)) {
       orderTeam(s, i, hq, 'jam', busy, [], 15, '电台活动集中，干扰同步')

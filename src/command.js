@@ -1,3 +1,5 @@
+import { readings, beginTest } from './initiative.js'
+import { configure, fireWindow, screen, enter } from './approach.js'
 // Buffered orders use simulation time only. The renderer never authorizes a shot.
 import { event, mirror } from './atoms.js'
 import { leave } from './traces.js'
@@ -145,7 +147,7 @@ export function initStaff(s, options) {
     direct: null,
     notices: [],
     history: [],
-    knowledge: { seen: {}, posts: [] },
+    knowledge: { seen: {}, posts: [], patients: [], readings: readings(), audit: readings() },
     pressureStats: { ticks: 0, rounds: 0, chains: 0 },
     shifts: {},
     signal: 0,
@@ -265,6 +267,7 @@ export const redirectable = (u) =>
   !u.action?.passive
 export function allowed(s, u, d) {
   if (!living(u)) return '分队失能'
+  if (u.transit) return '分队在地道中，等待出洞后重新发令'
   if (d.kind === 'feint' && !u.ammo) return '佯攻缺少弹药'
   const a = actions[d.kind]
   if (!a?.roles.includes(u.role)) return '该兵种无法执行'
@@ -415,6 +418,7 @@ export function handleOrder(s, q) {
     point: route.at(-1),
     elapsed: 0,
   })
+  configure(s, u, task, note)
   if (!b.quiet && d.kind !== 'silent') leave(s, u, 'radio')
   u.nextPlan = u.serviceCheck = u.checkDelivery = 0
   u.endpoint = null
@@ -475,6 +479,40 @@ export function endOrder(s, u, why, ok = true) {
     if (u.action?.passive && !u.service) mirror(s, u, null)
   if (t.kind === 'seal' && b.shifts[t.code]?.id === u.id) delete b.shifts[t.code]
   if (t.kind === 'feint') why += ' · 本段实耗 ' + t.rounds + ' 份弹药'
+  if (
+    t.active &&
+    ['probe', 'move', 'feint'].includes(t.kind) &&
+    t.code &&
+    b.operations &&
+    u.link > 0.31 &&
+    !u.transit &&
+    s.t - t.start >= 4
+  ) {
+    const left = distance(t.point, u),
+      reached = (t.closest ?? left) < 6,
+      disrupted = u.n < t.committed * 0.66 || u.ammo < 2 || u.morale < 0.35
+    const result = t.kind === 'feint' ? !!t.rounds : reached || left < 6
+    const lost = !result || disrupted
+    if (lost) b.operations.failed[t.code] = s.t + 22
+    note(
+      s,
+      u.side,
+      '评估',
+      t.code + ' · ' + u.name + ' ' + (lost ? '未达预期' : '完成阶段任务'),
+      '最接近目标 ' +
+        Math.round(t.closest ?? left) +
+        ' 米 · 在队 ' +
+        u.n +
+        '/' +
+        t.committed +
+        ' · 消耗 ' +
+        t.rounds +
+        ' 份弹药',
+      lost ? '降低本方向优先级，重新比较其他路线' : '继续复核目标与撤出条件',
+      u,
+      t.chain,
+    )
+  }
   if (t.kind === 'supply') u.leg = null
   if (t.kind === 'relocate' && ok) u.relayPosition = point(u)
   u.directive = null
@@ -507,6 +545,7 @@ export function inSector(u, p) {
 export function nextLeg(s, u, mode, radius = 1.65) {
   const t = current(s, u)
   if (!t || t.kind !== mode) return null
+  if (t.passage && t.idx === 0) return t.route[0]
   while (t.idx < t.route.length) {
     const p = s.nav.free(t.route[t.idx], radius > 2 ? 1.55 : 0.46)
     if (distance(u, p) > radius) return p
@@ -522,6 +561,8 @@ export function guide(s, u) {
     pace = 1,
     state = actions[t.kind].name
   const role = u.role
+  if (t.prepUntil && !t.prepared)
+    return { mark: point(u), pace: 0, state: '等待火力准备', why: '复核目标与安全距离，超时恢复自主' }
   if (t.kind === 'seal') {
     const o = s.objectives.find((o) => o.code === t.code)
     goal = t.route.length ? nextLeg(s, u, t.kind) : null
@@ -679,6 +720,18 @@ function maintain(s, u, b, dt) {
     )
       return endOrder(s, u, '接管链路中断、压制或注意力耗尽', false)
   }
+  if (u.transit) return
+  if (t.point) t.closest = Math.min(t.closest ?? Infinity, distance(t.point, u))
+  if (t.kind === 'move') fireWindow(s, u, t, note)
+  if (
+    (t.kind === 'probe' || (t.kind === 'move' && t.approach)) &&
+    (!t.prepUntil || t.prepared) &&
+    s.t < t.until
+  ) {
+    enter(s, u, t, note)
+    if (u.transit) return
+    screen(s, u, t, note)
+  }
   t.outage = u.link < 0.2 ? t.outage + dt || dt : 0
   if (t.outage > 4 || u.morale < 0.18) return endOrder(s, u, '失联或士气过低，转入自主', false)
   if (s.t >= t.until) {
@@ -715,6 +768,7 @@ function maintain(s, u, b, dt) {
   if (t.kind === 'feint') {
     if (!t.contact && t.rounds > 0) {
       t.contact = true
+      beginTest(s, u, t)
       note(s, u.side, '佯攻', u.name + ' 建立火力接触', '已消耗实弹', '暴露位置 · 按时脱离', u, t.chain)
     }
     if (!t.returning && s.t >= (t.start + t.until) / 2) {
@@ -750,6 +804,7 @@ export function upkeep(s) {
       (u) =>
         living(u) &&
         current(s, u)?.active &&
+        !(u.directive.prepUntil && !u.directive.prepared) &&
         !u.directive.returning &&
         u.directive.code &&
         ['move', 'feint', 'probe'].includes(u.directive.kind),

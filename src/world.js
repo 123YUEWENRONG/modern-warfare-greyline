@@ -178,10 +178,12 @@ export class World {
     const s = this.s
     this.lastVis = s.tick
     this.near = s.units.filter((u) => u.side === 0 && live(u))
-    this.eyes = this.near.map((u) => ({
-      u,
-      range: sightRange(s, u),
-    }))
+    this.eyes = this.near
+      .filter((u) => !u.transit)
+      .map((u) => ({
+        u,
+        range: sightRange(s, u),
+      }))
     const confirmed = s.intel[0].filter((i) => s.t - i.time <= 0.51 && i.confidence > 0.06)
     this.visibility.clear()
     for (const u of [...s.units, ...s.casualties]) {
@@ -564,7 +566,7 @@ export class World {
       s,
       anim,
       (u) => {
-        if (!this.visible(u)) return false
+        if (u.transit || !this.visible(u)) return false
         const p = this.project(u, 1)
         const margin = 6 * this.ppm
         return p.x >= -margin && p.y >= -margin && p.x <= this.w + margin && p.y <= this.h + margin

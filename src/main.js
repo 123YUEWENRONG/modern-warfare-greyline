@@ -29,14 +29,14 @@ const game = $('#game'),
   modal = $('#modal')
 function read(key, def) {
   try {
-    return JSON.parse(localStorage.getItem((key === 'settings' ? 'gl1.' : 'gl2.3.') + key)) ?? def
+    return JSON.parse(localStorage.getItem((key === 'settings' ? 'gl1.' : 'gl2.4.') + key)) ?? def
   } catch {
     return def
   }
 }
 function write(key, val) {
   try {
-    localStorage.setItem((key === 'settings' ? 'gl1.' : 'gl2.3.') + key, JSON.stringify(val))
+    localStorage.setItem((key === 'settings' ? 'gl1.' : 'gl2.4.') + key, JSON.stringify(val))
     return true
   } catch {
     return false
@@ -158,7 +158,7 @@ const app = {
     ${btn('options', icon('settings') + '游戏设置', 'menulink')}
    </div>
   </div>
-  <footer class="splashfoot"><span><i class="light"></i> 单人战役　<span class="muted">/　战术即时战略</span></span>${dl}<span class="mono version">GL–01　 /　 V 2.3</span></footer></main>`
+  <footer class="splashfoot"><span><i class="light"></i> 单人战役　<span class="muted">/　战术即时战略</span></span>${dl}<span class="mono version">GL–01　 /　 V 2.4</span></footer></main>`
   },
   restart() {
     let seed = this.save ? Math.floor(Math.random() * 85000) + 1000 : 337
@@ -364,7 +364,7 @@ const app = {
       enemy = s.logs.filter(
         (l) =>
           l.side === 1 &&
-          /止损|投入预备队|有限反击|反攻|已确认 · 前移/.test(l.text) &&
+          /止损|投入预备队|有限反击|反攻|已确认 · 前移|主攻 . · 侧翼|收回预备队|指挥网中断/.test(l.text) &&
           !/命令在途|已确认 · 预备队/.test(l.text),
       )
     const logs = s.logs.filter((l) =>
@@ -435,7 +435,15 @@ const app = {
       .join('')}</div>
     ${btn('staffReport', icon('pulse', 15) + ' 指挥复盘 · 改令与保障变化 ' + icon('chevron', 14), 'sf-quick')}
     ${actionSummary(s)}
-    <p class="note">${enemy.length ? '对方动向　' + enemy.map((l) => clock(l.t) + ' ' + l.text).join('。') : '对方未发出反击或撤退指令。'}</p>
+    <p class="note">${
+      enemy.length
+        ? '对方动向　' +
+          enemy
+            .slice(-4)
+            .map((l) => clock(l.t) + ' ' + l.text)
+            .join('。')
+        : '对方未发出反击或撤退指令。'
+    }</p>
     <div class="tabs">${Object.entries({ main: '要点', fire: '火力', aid: '保障', all: '全部', enemy: '敌方' })
       .map(([k, t]) => btn('report/' + k, t, tab === k ? 'current' : ''))
       .join('')}</div>
@@ -532,13 +540,15 @@ const app = {
     <h3>02　节点任务</h3><p>三个节点同时开放。夺取依次需要清剿、排爆、恢复、警戒和接网。A 提供通信覆盖，B 用于就近补给，C 接应撤离和后送。接入更多节点会延伸覆盖并加速配送。敌军反击、设施受损或作业受阻会中断服务。7 分钟内完成三处接网、两处接网并封锁第三处，或至少一处接网并瓦解敌方作战分队，即可获胜。</p>
     <p>简报或战中打开「节点指挥」设置优先顺序、学说、作业规程与预备队。封锁需要有弹药的警戒队到场并维持通信。放弃会停止值守并移出自动序列。选择安全作业须等工兵到场，选择就地抢通可让步兵慢速排障。战中重排需等通信确认。</p>
     <h3>03　临机改令</h3><p>随时按 P 暂停推演、调整路线。任务卡先选编组，再指定地域或任务。主界面顶部 A、B、C 可定位据点。指令需经通信链路确认。补给车自动向前线运送弹药与燃料，点「后勤」查看车组位置与送达次数。医疗、工程和拖救分队按授权自主支援。</p>
-    <h3>04　战场视野</h3><p>「战争迷雾」将未知区域遮暗，隐藏未发现的敌军。「无雾层」移除遮罩，敌情仍受侦察限制。「全图观察」向玩家显示双方位置，战报会注明。三种显示均保留双方士兵自己的视野和情报限制。</p>
+    <h3>04　战场视野</h3><p>红框是我方，蓝色菱形是敌方，橙色标记目标。「战争迷雾」将未知区域遮暗，隐藏未发现的敌军。「无雾层」移除遮罩，敌情仍受侦察限制。「全图观察」向玩家显示双方位置，战报会注明。三种显示均保留双方士兵自己的视野和情报限制。</p>
     <h3>05　存档与复盘</h3><p>「授权」可设间接火力审批。战后拖动时间轴查看双方轨迹。选择下一战场可带入剩余物资、人员与车况。每 8 秒和下令后自动保存，进度保存在当前浏览器。</p>
     <h3>06　动作与协同</h3><p>点选己方单位检查动作进度、双手占用、射击限制和当前操典。绿标代表医疗，橙标代表装备与保障，红标提示受阻、过载或无人机威胁，蓝标代表掩护与机动。小地图切到「动作与痕迹」可看推断线索，虚线圈表示位置存在误差。</p>
     <p>按 I 或在「通信」中打开「动作诊断」，时间暂时冻结。筛选受阻、协同、痕迹、反制与档位变化，点记录可追溯原因、结果和前后动作。战后点「动作复盘」能查看双方记录，选择「定位到战报」跳到事发时刻。</p>
     <h3>07　贴身自卫与转移</h3><p>发现近敌时，徒步分队会打断等待或作业，优先开火。空弹、卡壳或来不及射击时，贴身可用枪托反击，标记为「搏」。挥击消耗体力，隔着障碍或对手躲开会落空。搬运伤员占用双手。补给车等到安全后交接。停火且未受击时，普通行进会逐步提速，压制、疲劳和负重会削弱提速。</p>
     <h3>08　自由施工</h3><p>在「推演部署」或战中战术图选「构筑工事」，选择沙袋墙、堑壕、拒马或防护网，拖线或点两端，检查工时、建材和位置。点「加入计划」再应用。工兵或有条件的步兵到场后开始施工，受压会暂停。取消未完工单可收回未用建材。</p>
     <h3>09　单兵</h3><p>动作诊断中的「单兵」显示队员各自的射界、携弹、伤势和行动。小队共用命令与射击节奏，队员依本地视野和体力选择掩护、机动、接替开火或救护。</p>
+    <h3>10　多线压力</h3><p>蓝方会按本方侦察与电台报告分路。佯攻需要人员和弹药。频繁传令留下无线电痕迹，另一条补给线可能遭到试探。撤空的区域只有被对方侦察复核后，才会改变其判断。</p>
+    <p>战中从参谋查看敌情变化。战后「指挥复盘 → 对手决策」可核对哪份报告引发了调动、指令何时送达、哪支队伍脱离或停止进攻。</p>
     <div class="keygrid">${Object.entries({
       移动: '拖动 / WASD',
       旋转: '右拖 / Q E',

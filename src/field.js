@@ -1,4 +1,4 @@
-import { memberSight } from './individuals.js'
+import { memberFire, memberSight } from './individuals.js'
 // Tactical actions share the fixed simulation clock. An animation can show a
 // pending action, but only a completed action may change weapon or radio state.
 import { begin, advance, cancel, event, cards } from './atoms.js'
@@ -147,6 +147,13 @@ export function tickAction(s, u, dt) {
       break
     default:
       if (firing.has(id)) {
+        if (a.feint) {
+          if (!completeFeint(s, u, a)) {
+            u.nextFire = s.t + 0.5
+            event(s, u, 'interrupt', '佯攻射击', '射界、交战规则或任务已改变', '保留弹药', a.chain)
+          }
+          return
+        }
         const t = s.units[a.targetId - 1]
         const roe = s.orders[u.side].roe
         const validShot =
@@ -255,6 +262,12 @@ export function arm(s, u, target, ready) {
 export function fired(s, u, t, shot) {
   const mode = shot.id
   const spend = Math.min(u.mag, u.ammo, mode === 'long' ? 2 : 1)
+  if (u.directive?.kind === 'feint' && u.directive.active) {
+    const stats = s.staff[u.side].pressureStats
+    if (!u.directive.rounds && spend) stats.chains++
+    stats.rounds += spend
+    u.directive.rounds += spend
+  }
   u.mag -= spend
   u.ammo -= spend
   u.lastShotTarget = t.id
@@ -453,4 +466,67 @@ export function motionFactor(s, u) {
         clamp(1 - Math.max(0, u.load - 0.38))
     : 1
   return speed * transfer * (1 - wet) * (u.role === 'hq' && u.action?.id !== 'relocate' ? 0 : 1)
+}
+
+// A demonstration uses a normal, interruptible burst. It cannot invent a
+// contact or hit an unseen unit. Its effects are ammunition, sound and exposure.
+function validFeint(s, u) {
+  const task = u.directive
+  return (
+    task?.active &&
+    task.kind === 'feint' &&
+    !task.returning &&
+    canFire(u) &&
+    !u.firing &&
+    !u.seen.length &&
+    u.suppression < 0.44 &&
+    u.fatigue < 0.82 &&
+    u.tier !== '自保' &&
+    s.orders[u.side].roe === 'free' &&
+    s.t >= u.nextFire &&
+    s.t >= u.cool &&
+    task.rounds < 2 &&
+    dist(u, task.point) < 15
+  )
+}
+function clean(s, u, p) {
+  if (!s.nav.los(u, p)) return false
+  const x = p.x - u.x,
+    z = p.z - u.z
+  return !s.units.some((v) => {
+    if (v === u || v.side !== u.side || !valid(v)) return false
+    const k = Math.min(1, Math.max(0, ((v.x - u.x) * x + (v.z - u.z) * z) / (x * x + z * z || 1)))
+    return Math.hypot(v.x - u.x - x * k, v.z - u.z - z * k) < 1.5
+  })
+}
+export function feintFire(s, u) {
+  if (u.directive?.kind !== 'feint' || !validFeint(s, u) || s.t < u.retryWork) return false
+  const t = u.directive,
+    p = t.point
+  const dir = dist(u, p) < 3 ? (u.side ? -1 : 1) : 0
+  const aim = dir ? { x: u.x + dir * 7, z: u.z } : pos(p)
+  if (Math.abs(aim.x) > 81 || !clean(s, u, aim)) return false
+  return work(s, u, 'short', '佯攻牵制 · 检查射界', { feint: true, point: aim, chain: t.chain })
+}
+function completeFeint(s, u, a) {
+  const p = a.point
+  if (!validFeint(s, u) || a.chain !== u.directive.chain || !clean(s, u, p)) return false
+  const shooter = u.members?.length
+    ? u.members.find((m) => m.hp > 0 && m.ammo > 0 && m.suppression < 0.6 && s.nav.los(m, p))
+    : u
+  if (!shooter) return false
+  u.shooterId = shooter.id
+  u.yaw = Math.atan2(p.x - u.x, p.z - u.z)
+  u.flash = s.t + 0.44
+  u.firing = true
+  u.nextFire = s.t + 2.6
+  u.lastBurst = a.id
+  s.fx('shot', { ...pos(shooter), id: u.id }, p, u.side)
+  Object.assign(s.effects.at(-1), { burst: a.id, uid: u.id, memberId: shooter.id })
+  fired(s, u, p, a)
+  memberFire(s, u, p, 1)
+  s.stats[u.side].shots++
+  leave(s, u, 'noise')
+  event(s, u, 'success', '佯攻实弹牵制', '未发现可确认目标 · 对空地射击', '弹药 −1 · 暴露射位', a.chain)
+  return true
 }

@@ -1,3 +1,4 @@
+import { friendly, hostile } from './factions.js'
 import {
   actions,
   allowed,
@@ -90,9 +91,9 @@ export function scenarioMenu(app) {
       pick('difficulty', '敌方难度', list(levels), cfg.difficulty) +
       p(
         {
-          training: '守军根据接触报告调整驻防，适合熟悉操作。',
-          standard: '敌军更齐整，每 50 秒评估一次佯攻、主攻和渗透。',
-          hard: '对方满编，训练与初始库存对等，每 33 秒重排，启用电子干扰。禁用接管。',
+          training: '敌军兵力较少。以两路行动为主，受到损失时会收缩。',
+          standard: '敌军更齐整，会根据侦察报告换线、牵制并寻找保障缺口。',
+          hard: '对方满编，更快响应战况。发现无线电活动集中时可能干扰通信。禁用接管。',
         }[cfg.difficulty],
       ) +
       pick('mission', '附加胜利目标', list(missions), cfg.mission) +
@@ -148,7 +149,7 @@ export function introduction(app) {
         '你指挥一支混合部队。每张地图是一关，守军全部在场。可以直接开始并观察，也可以按空格暂停，改完计划再继续。',
       ) +
       '<ol><li><b>选方向</b>　战前打开「节点指挥」。缺通信先争 A，补给线太长先争 B，伤员多就保 C。点位需清剿、排爆、恢复、警戒和接网。三处联网，或两处联网并有效封锁另一处，或一处联网并瓦解敌军即可获胜。</li>' +
-      '<li><b>分配兵力</b>　「推演」可以框选编组、画路线、设置出发时间或修工事。蓝色为友军，橙色为目标，红色为已发现的威胁。敌军位置会随视野和报告过期而丢失。</li>' +
+      '<li><b>分配兵力</b>　「推演」可以框选编组、画路线、设置出发时间或修工事。红色为我方，蓝色为已发现的敌军，橙色为目标。敌军位置会随视野和报告过期而丢失。</li>' +
       '<li><b>判断是否介入</b>　按 T 或点「参谋」。优先看风险和代价。普通任务交给分队自主执行。需要纠偏时，选「小队指令」和兵种，在图上点选或画线，检查代价再发送。时钟恢复后才会传令。</li>' +
       '<li><b>复核</b>　每隔约 40 秒查看保障条。态势板能追查指令为何延迟。战报点「指挥复盘」比较改令前后的记录。按 I 或打开通信中的动作诊断可查看单兵。</li></ol>' +
       '<details open><summary>常用词</summary>' +
@@ -401,14 +402,15 @@ function renderMap(el, s, u, d) {
   for (const w of s.works)
     if (!w.side && ['done', 'building'].includes(w.status)) line([w, { x: w.tx, z: w.tz }], '#aae9c0')
   for (const p of s.staff[0].posts) text(X(p), Y(p), '中继', '#8de5de')
-  for (const v of roster(s)) spot(v, 3.8, '#81ceee')
-  for (const e of s.intel[0]) if (s.t - e.time <= 8 && e.confidence >= 0.5) spot(e, 4.4, '#ed716c')
+  for (const v of roster(s)) spot(v, 4.1, friendly)
+  for (const e of s.intel[0]) if (s.t - e.time <= 8 && e.confidence >= 0.5) spot(e, 4.8, hostile)
   if (u.directive?.route.length) {
     c.setLineDash([4, 3])
-    line([u, ...u.directive.route], '#8bc7fa')
+    line([u, ...u.directive.route], friendly)
     c.setLineDash([])
   }
-  spot(u, 6, '#98f3c0')
+  spot(u, 7.2, '#fff1ce')
+  spot(u, 5.7, friendly)
   text(Math.min(459, X(u) + 9), Y(u) + 3, asRole(u), '#a5ffda')
   const target = subjects(s, u, d.kind).find((a) => a.id === d.subject)
   if (target) text(X(target) - 12, Y(target) + 20, '目标', '#ffb563')
@@ -626,7 +628,7 @@ export function openStaff(app, uid) {
               [15, 30, 45, 60, 90].map((v) => [v, v + ' 秒']),
               d.seconds,
             )) +
-      '</div><div class="sf-mapwrap"><div class="sf-line"><strong>小队战术图</strong><small>蓝 我方　红 近期报告　! 路障</small></div><canvas id="sf-map" aria-label="小队战术图，点选或画线"></canvas><div class="sf-line" id="sf-tools"><span id="sf-range"></span>' +
+      '</div><div class="sf-mapwrap"><div class="sf-line"><strong>小队战术图</strong><small>红 我方　蓝 敌情报告　! 路障</small></div><canvas id="sf-map" aria-label="小队战术图，点选或画线"></canvas><div class="sf-line" id="sf-tools"><span id="sf-range"></span>' +
       button('undo', '撤一点') +
       button('clear', '重画') +
       '</div></div></div>'
@@ -911,6 +913,22 @@ export function staffReport(app) {
           )
         })
         .join('') || p('没有此类记录。')
+    if (k === 'enemy') {
+      const a = s.staff[1].pressureStats
+      $('#sf-reviews').insertAdjacentHTML(
+        'afterbegin',
+        p(
+          '蓝方 · 多线行动 ' +
+            (a.ticks * 0.1).toFixed(1) +
+            ' 秒　' +
+            a.chains +
+            ' 次佯攻开火 · 实耗 ' +
+            a.rounds +
+            ' 份弹药',
+          'sf-choice',
+        ) + p('多线按不同方向同时执行不同进攻任务的时长统计，不含回程。谋划需等命令送达，拒绝和中断另有记录。'),
+      )
+    }
   }
   root.onclick = (e) => {
     const k = e.target.closest('[data-sf]')?.dataset.sf

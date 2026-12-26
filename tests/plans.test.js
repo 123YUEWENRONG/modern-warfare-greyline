@@ -119,13 +119,13 @@ test('中途再编组经链路交付，不瞬移，不重置旁组行进进度',
   const pos = point(u)
   s.deliver()
   assert.notDeepEqual(s.groupFor(u).goal, g.goal)
-  s.t = s.queue[0].eta + 0.1
+  s.t = s.queue.find((q) => !q.side).eta + 0.1
   s.deliver()
   assert.deepEqual(s.groupFor(u).goal, g.goal)
   assert.deepEqual(point(u), pos)
   assert.equal(v.wayIndex, 1)
   s.order({ group: 'b', mission: 'take', goal: { x: 0, z: 0 }, auto: true })
-  s.t = s.queue[0].eta + 0.1
+  s.t = s.queue.find((q) => !q.side).eta + 0.1
   s.deliver()
   assert(s.groupFor(u).auto)
   assert.deepEqual(s.groupFor(u).route, [])
@@ -171,9 +171,18 @@ test('疲劳触顶后原地恢复并重返行动，后方守军根据战况重�
   u.fatigue = 0.98
   s.t = 120
   s.tick = 1200
-  s.objectives[2].taken = true
+  // A reported local loss reaches the garrison via its own radio, never
+  // from the other side's taken flag or an immediate goal assignment.
+  s.network[1].online = ['A', 'B']
+  s.intel[1] = [{ id: 1, role: 'engineer', confidence: 0.92, time: s.t, ...point(s.objectives[2]) }]
   s.direct(1)
-  assert.deepEqual(v.defense, point(s.objectives[2]))
+  const order = s.queue.find((q) => q.side && q.patch.plan)
+  assert.ok(order)
+  assert.notDeepEqual(s.groupFor(v).goal, point(s.objectives[2]))
+  s.t = order.eta + 0.01
+  s.tick = Math.ceil(s.t * 10)
+  s.deliver()
+  assert.deepEqual(s.groupFor(v).goal, point(s.objectives[2]))
   assert(v.pressForward)
   s.runUnit(u)
   assert.equal(u.state, '就地轮休')

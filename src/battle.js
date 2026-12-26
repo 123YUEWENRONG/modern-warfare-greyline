@@ -544,16 +544,16 @@ export class Battle {
       ? `<div class="pair"><h3>${u.side ? '敌方 · ' : ''}${u.name}　<em>${names[u.role]}</em></h3>${close}</div>
   ${!u.side ? unitReadout(s, u) : ''}
   ${!u.side && u.directive ? '<div class="amber">' + actions[u.directive.kind].name + ' · ' + (s.t < u.directive.start ? '等待 ' + Math.ceil(u.directive.start - s.t) : '余 ' + Math.ceil(u.directive.until - s.t)) + ' 秒</div>' : ''}
-  <b class="cyan">${u.state}　${u.n}/${u.maxN}</b>
+  <b class="${u.side ? 'other-force' : 'own-force'}">${u.state}　${u.n}/${u.maxN}</b>
   <p class="note">${u.reason || '等待情况更新'}</p>
   ${u.side ? '' : '<p style="color:var(--gold)">' + (plan.group[1][u.groupKey] || '独立行动') + (u.role === 'supply' ? ' · 载弹 ' + Math.floor(u.supplyAmmo) + ' · 燃料 ' + Math.floor(u.supplyFuel) : u.role === 'apc' ? ' · 燃料 ' + u.fuel.toFixed(1) : '') + '</p>'}
   ${u.work ? meter(u.work, 'cyan') : ''}
   <div class="duo">${fields({ 通信: pct(u.link), 士气: pct(u.morale), 疲劳: pct(u.fatigue), 压制: pct(u.suppression), 掩体: pct(u.cover), 负重: pct(u.load), 弹药: u.ammo, 战力: pct(Math.max(0, (u.n - 1 + u.hp / 100) / Math.max(1, u.maxN))) })}</div>
   <div class="note">${u.tier} · ${u.degrade || '集结中'} · ${plan.style[1][u.style] || '自动'}</div><div class="note">${u.carry ? carryName[u.carry] : u.cargo ? '携行战利品 ' + u.cargo : u.replan || '阵位就绪'}</div>
   ${u.link < 0.35 ? '<div class="danger">弱链路 · 协同受限</div>' : ''}
-  ${u.side ? '<div class="danger">全图观察 · 对方数据</div>' : btn('follow/' + u.id, icon('scope', 14) + '定位小队', 'flat') + btn('staff/' + u.id, '小队指令', 'sf-army')}`
+  ${u.side ? '<div class="other-force">全图观察 · 对方数据</div>' : btn('follow/' + u.id, icon('scope', 14) + '定位小队', 'flat') + btn('staff/' + u.id, '小队指令', 'sf-army')}`
       : e
-        ? `<div class="pair"><h3 class="danger">情报 / ${names[e.role]}</h3>${close}</div>${fields({ 情报源: e.source, 置信度: pct(e.confidence), 最后报告: clock(e.time), 坐标: xy(e) })}<p class="note">${s.t - e.time > 1.25 ? '已丢失接触，标记为最后位置。' : '接触中，情报正在更新。'}</p>`
+        ? `<div class="pair"><h3 class="other-force">情报 / ${names[e.role]}</h3>${close}</div>${fields({ 情报源: e.source, 置信度: pct(e.confidence), 最后报告: clock(e.time), 坐标: xy(e) })}<p class="note">${s.t - e.time > 1.25 ? '已丢失接触，标记为最后位置。' : '接触中，情报正在更新。'}</p>`
         : ''
   }
   hud() {
@@ -781,7 +781,7 @@ export class Battle {
     ].map(([x, y]) => w.point(x, y))
     setHTML(
       $('#mapkeys'),
-      '<span class="cyan">▰ 我方</span><span class="danger">◆ 对方</span><span class="amber">◇ 目标</span>',
+      '<span class="own-force">▰ 我方</span><span class="other-force">◆ 敌方</span><span class="amber">◇ 目标</span>',
     )
     if (!this.hide)
       chart($('#map'), 'mini', s, {

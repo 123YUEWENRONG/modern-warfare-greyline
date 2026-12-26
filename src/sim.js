@@ -1,3 +1,4 @@
+import { serviceValue } from './opposition.js'
 import {
   initStaff,
   queueCommand,
@@ -45,6 +46,7 @@ import {
   sightRange,
   applyDrill,
   arm,
+  feintFire,
   fired,
   posture,
   motionFactor,
@@ -350,6 +352,7 @@ export class Sim {
         u.lane = z * col(s)
         u.slot = i
         u.post = post
+        if (post != null) u.defense = copy(this.objectives[post])
         u.origin = copy(p)
         u.morale = s ? 0.83 : clamp(morale, 0.3, 1)
         u.training = s ? rival.training + stage * 0.04 : 1 + experience * 0.18
@@ -642,7 +645,7 @@ export class Sim {
     const tasked = p.mission || p.goal || p.window != null
     if (p.relocate != null)
       for (const u of this.units) if (u.side === s && u.role === 'hq') u.relayPosition = null
-    if (!s && p.reserve != null) {
+    if (p.reserve != null) {
       cmd.reserveOverride = true
       this.network[s].policy.reserve = p.reserve ? 'auto' : 'hold'
     }
@@ -760,6 +763,21 @@ export class Sim {
         continue
       }
       const p = q.patch
+      if (p.plan && s) {
+        for (const g of p.plan.groups)
+          for (const id of g.ids) {
+            const u = this.units[id - 1]
+            if (u.side !== s || !live(u)) continue
+            if (u.link < 0.31) {
+              u.defense ??= copy(this.groupFor(u).goal)
+              continue
+            }
+            u.defense = null
+            u.pressForward = (u.role === 'mg' || u.role === 'at') && u.ammo > 2 && u.morale > 0.44 && !u.resting
+          }
+        this.command[s].pressure = true
+        if (this.staff[s].operations) this.staff[s].operations.liveFront = this.staff[s].operations.front
+      }
       if (p.policy) setPolicy(this, s, p.policy)
       else if (p.plan) this.applyPlan(p.plan, s)
       else this.redirect(p, s)
@@ -803,6 +821,26 @@ export class Sim {
       this.intel[s].push(e)
     }
     if (e.time === this.t && e.confidence > confidence) return
+    const memory = this.staff[s].knowledge.seen
+    const prev = memory[u.id]
+    if (!prev || this.t - prev.time >= 4)
+      memory[u.id] = { time: this.t, visits: !prev || this.t - prev.time > 28 ? 1 : prev.visits + 1 }
+    // Only observations of visible work are reported. A unit's intended
+    // route, ammunition, commander inputs and service destination are private.
+    e.activity =
+      confidence < 0.59
+        ? null
+        : u.deployed && u.role === 'hq'
+          ? '中继'
+          : u.carry
+            ? '接应'
+            : u.role === 'supply' && ['reload', 'unload', 'deliver'].includes(u.task)
+              ? '转运'
+              : u.role === 'engineer' && (u.job || u.work > 0)
+                ? '工程'
+                : u.state === '节点封锁' || u.action?.id === 'guard' || u.state === '据点警戒'
+                  ? '警戒'
+                  : null
     Object.assign(e, {
       ...P(
         u.x + (error ? this.rng() * error - error / 2 : 0),
@@ -830,6 +868,9 @@ export class Sim {
       signal = 0,
       resolve = 0
     const staff = this.staff[s]
+    // Temporary repeaters are observed as stationary installations. Their
+    // reports are separate from the unit roster and expire without updates.
+    const relayReports = (staff.knowledge.posts = staff.knowledge.posts.filter((e) => this.t - e.time < 6))
     const noisy = this.staff[1 - s].ew || (this.t > 30 && this.t % 78 < 57 && this.t % 78 >= 30)
     if (noisy !== cmd.ew) {
       cmd.ew = noisy
@@ -897,6 +938,23 @@ export class Sim {
               (noisy ? 0.055 : 0),
           ),
         )
+      }
+      if (!u.manual && !staff.quiet && u.link >= B.link.sync && u.suppression < 0.6 && u.morale > 0.3) {
+        for (const post of this.staff[1 - s].posts) {
+          if (
+            !post.id ||
+            post.until <= this.t ||
+            d(u, post) > Math.min(17, range * 0.75) ||
+            !this.nav.los(u, post)
+          )
+            continue
+          const confidence = clamp(0.61 + 0.28 * u.link - staff.pressure * 0.14 - (noisy ? 0.1 : 0))
+          let e = relayReports.find((e) => e.id === post.id)
+          if (!e) relayReports.push((e = { id: post.id, role: 'relay', activity: '中继', ...copy(post) }))
+          if (e.time !== this.t || confidence > e.confidence)
+            Object.assign(e, { confidence, time: this.t, source: u.name })
+          broadcast = true
+        }
       }
       if (broadcast && u.seen.length) leave(this, u, 'radio')
       if (u.seen.length) {
@@ -1131,10 +1189,12 @@ export class Sim {
       doct = this.doctrine[s]
     if (c.fireReady > this.t || c.retry > this.t || this.requests.some((q) => q.side === s)) return
     c.retry = this.t + 2.2
-    const sight = this.intel[s].filter(
-      (e) =>
-        !e.disabled && this.t - e.time <= B.support.maxAge && e.confidence > (doct === 'fire' ? 0.53 : 0.64),
-    )
+    const sight = this.intel[s]
+      .concat(this.staff[s].knowledge.posts)
+      .filter(
+        (e) =>
+          !e.disabled && this.t - e.time <= B.support.maxAge && e.confidence > (doct === 'fire' ? 0.53 : 0.64),
+      )
     if (
       !sight.length ||
       (o.roe === 'return' && this.units.every((u) => u.side !== s || this.t - u.lastHit > 9))
@@ -1163,7 +1223,8 @@ export class Sim {
     let choice,
       best = 0
     for (const e of sight) {
-      const high = ['hq', 'apc', 'mg', 'mortar', 'at'].includes(e.role)
+      const priority = serviceValue(this, s, e)
+      const high = priority >= 3 || ['hq', 'apc', 'mg', 'mortar', 'at'].includes(e.role)
       const cluster = sight.filter((a) => a !== e && d(a, e) < 7).length
       const corrected = mortar && guidance(this, mortar, e)
       const preferred = pilot && current(this, pilot)?.kind === 'drone' && pilot.directive.subject === e.id
@@ -1172,6 +1233,7 @@ export class Sim {
       const unit = type === 'fpv' ? pilot : mortar
       if (!unit || !this.safe(s, e, type) || (type === 'mortar' && d(unit, e) < 13)) continue
       const weight =
+        priority +
         (preferred ? 30 : 0) +
         (corrected ? 11 : 0) +
         (high ? 4 : 1) +
@@ -1230,6 +1292,25 @@ export class Sim {
     }
     event(this, unit, 'team', text, '提交火力申请', manual ? '等待指挥官决定' : '进入授权复核', q.chain)
     this.requests.push(q)
+    if (serviceValue(this, s, e) > 0)
+      note(
+        this,
+        s,
+        '火力',
+        '复核保障目标 · ' +
+          ({
+            hq: '通信组',
+            relay: '临时中继',
+            engineer: '工兵',
+            medic: '接应队',
+            supply: '补给车',
+            tow: '拖救车',
+          }[e.role] || '警戒区'),
+        e.source + ' · 置信 ' + Math.round(e.confidence * 100) + '%',
+        manual ? '等待人工批准' : '等待安全复核',
+        unit,
+        q.chain,
+      )
     this.log(s, (manual ? '等待批准 · ' : 'SOP 授权 · ') + text, manual ? 2 : 1)
   }
   salvos() {
@@ -1239,7 +1320,9 @@ export class Sim {
         r = this.resources[s],
         c = this.command[s],
         u = this.units[q.unitId - 1]
-      const enemy = this.intel[s].find((e) => e.id === q.target && !e.disabled)
+      const enemy = (q.target < 0 ? this.staff[s].knowledge.posts : this.intel[s]).find(
+        (e) => e.id === q.target && !e.disabled,
+      )
       if (q.decision == null && o.fire === 'auto') q.decision = true
       if (!q.recalled && q.decision !== false && q.expires > this.t && (q.decision == null || this.t < q.ready))
         continue
@@ -1274,6 +1357,17 @@ export class Sim {
         continue
       }
       r[key]--
+      if (serviceValue(this, s, enemy) > 0)
+        note(
+          this,
+          s,
+          '火力',
+          '保障目标 · ' + (q.type === 'fpv' ? '无人机出动' : '迫击炮发射'),
+          q.text,
+          '已复核有效情报和友军距离',
+          u,
+          q.chain,
+        )
       const corrected = q.type === 'mortar' && (q.correction || guidance(this, u, point))
       if (q.correction && current(this, u)?.kind === 'adjust' && u.directive.subject === q.id)
         u.directive.finished = '已按修正位置发射'
@@ -1332,7 +1426,16 @@ export class Sim {
       if (o.roe === 'careful' && dist > spec[0] * 0.77 && u.cover < 0.38 && this.t - u.lastHit > 5) continue
       if (weapon === 'at' && !this.safe(s, t, 'fpv')) continue
       if (weapon === 'at' && u.cover < 0.12 && dist > 24 && u.suppression > 0.36) continue
+      const intelValue =
+        u.link > B.link.fire
+          ? serviceValue(
+              this,
+              s,
+              marks.find((e) => e.id === id),
+            )
+          : 0
       const worth =
+        intelValue * 1.4 +
         (current(this, u)?.kind === 'focus' && u.directive.subject === id ? 36 : 0) +
         (weapons[this.weapon(t, u)][5] + (t.role === 'hq' ? 8 : 0)) * (weapon === 'sniper' ? 2 : 1) +
         (weapon === 'at' ? 18 : 0) +
@@ -1447,13 +1550,22 @@ export class Sim {
     const cmd = this.command[s],
       o = this.orders[s]
     if (o.mission === 'withdraw') {
+      if (s && this.staff[s].operations) this.staff[s].operations.front = null
       // A withdrawal is a short regroup. Surviving defenders return to contested areas.
-      if (s && cmd.retreat != null && this.t - cmd.retreat > 14 && !this.queue.some((q) => q.side === s))
+      if (
+        s &&
+        cmd.retreat != null &&
+        this.t - cmd.retreat > 14 &&
+        cmd.link > 0.3 &&
+        cmd.morale > 0.42 &&
+        this.units.some((u) => u.side === s && active(u) && u.ammo >= 3 && u.suppression < 0.45) &&
+        !this.queue.some((q) => q.side === s)
+      )
         this.order(
           {
             group: 'all',
             mission: 'take',
-            goal: copy(this.objectives.find((p) => p.taken) || this.nextSite(s)),
+            goal: copy(this.objectives.find((p) => !this.network[s].online.includes(p.code)) || this.objective),
             style: 'smoke',
           },
           s,
@@ -1481,41 +1593,12 @@ export class Sim {
       }
       return
     }
-    if (cmd.assess > this.t) return
-    cmd.assess = this.t + 7
-    const units = this.units.filter((u) => u.side === s && live(u))
-    const intel = this.intel[s].filter((e) => !e.disabled && e.confidence > 0.35 && this.t - e.time < 11)
-    // The command node only sees its own reports and public flag changes.
-    // Reassign mobiles on contact, then release distant guards as the line breaks.
-    const score = this.objectives.map((p) => {
-      const sightings = intel.reduce((v, e) => v + Math.max(0, 1 - d(p, e) / 35) * e.confidence, 0)
-      return sightings * 3 + (p.taken ? 3 : 0) + (p === this.objective ? 0.22 : 0)
-    })
-    const index = score.indexOf(Math.max(...score)),
-      site = this.objectives[index]
-    cmd.pressure = !!(intel.length || this.objectives.some((p) => p.taken) || this.t > 75)
-    const crisis = this.t > 92 || this.objectives.filter((p) => p.taken).length >= 2
-    if (!this.queue.some((q) => q.side === s)) o.goal = copy(site)
-    for (const u of units) {
-      if (!cmd.pressure && u.post == null) continue
-      let target = site
-      if (u.post != null && !crisis && score[u.post] < 2.5 && (!cmd.pressure || u.slot < 15))
-        target = this.objectives[u.post]
-      else if (u.post != null && score[u.post] > 3 && u.slot < 15 && !crisis) target = this.objectives[u.post]
-      if (!u.defense || d(u.defense, target) > 4) {
-        u.defense = copy(target)
-        u.endpoint = null
-        u.nextPlan = 0
-        u.waypoint = null
-        u.rounded = false
-      }
-      const spent =
-        (u.role === 'mortar' && !this.resources[s].shells) || (u.role === 'fpv' && !this.resources[s].drones)
-      u.pressForward = crisis && (['mg', 'at', 'scout'].includes(u.role) || spent) && this.t - u.lastContact > 8
-    }
+    // Initial platoon posts hold until a real plan reaches them.
+    // Lost radio links retain the last known assignment.
+    opposing(this, s)
   }
   strategy(s) {
-    this.direct(s)
+    if (!s || this.orders[s].mission === 'withdraw') this.direct(s)
     const c = this.command[s],
       o = this.orders[s],
       predicate = (p) => this.units.find((u) => u.side === s && live(u) && p(u))
@@ -1539,28 +1622,27 @@ export class Sim {
         this.t > 57 &&
         (!reserve || o.reserve) &&
         !c.regrouped &&
-        !this.objectives.some((site) => site.taken),
-      needReserves: need,
+        (c.strength <= 4 || c.morale < 0.41 || this.network[s].online.length === 3),
+      needReserves: false,
       reservesReady: reserve && !o.reserve,
-      nodeDanger: hq && !c.nodeShift && (c.link < 0.57 || this.t - hq.lastHit < 6),
-      canPush: !c.counter && c.contact && this.t > 66 && c.morale > 0.48 && c.link > 0.38 && enemyNear,
+      nodeDanger: false,
+      canPush: false,
     })
     if (action === 'stopLoss') {
       c.regrouped = true
       this.order({ mission: 'withdraw', group: 'all', style: 'smoke', goal: copy(this.bases[s]) }, s)
+      note(
+        this,
+        s,
+        '止损',
+        '全线脱离',
+        '可用兵力 ' + c.strength + ' · 士气 ' + Math.round(c.morale * 100) + '%',
+        '确认后撤至集结区',
+      )
       this.log(s, '兵力低于止损线 · 预备队掩护撤出', 2)
-      if (this.intel[1 - s].some((e) => !e.disabled && this.t - e.time < 5))
-        this.log(1 - s, '截获短促电讯 · 敌军可能正在撤出', 1)
-    } else if (action === 'reinforce') {
-      this.order({ reserve: true, style: 'flank', group: 'all' }, s)
-      this.log(s, '发现突破迹象 · 投入预备队', 1)
-    } else if (action === 'relocate') {
-      this.order({ relocate: !o.relocate }, s)
-      c.nodeShift = true
-    } else if (action === 'counter') {
-      this.order({ style: 'assault', priority: 'combat' }, s)
-      c.counter = true
-      this.log(s, '侦察确认接触 · 实施有限反击', 1)
+      if (hq && !this.staff[s].quiet) leave(this, hq, 'radio')
+    } else if (s) {
+      if (o.mission !== 'withdraw') this.direct(s)
     } else if (!s && need && !o.reserve && reserve && !c.reserveTip && o.mission !== 'withdraw') {
       if (!c.reserveOverride) {
         this.order({ reserve: true }, s)
@@ -1625,7 +1707,7 @@ export class Sim {
       withdraw: g.mission === 'withdraw',
       node: u.role === 'hq' && !waypoint,
       delay: hold,
-      reserve: u.role === 'reserve' && !o.reserve && (reserveOrder || (!waypoint && g.auto)),
+      reserve: u.role === 'reserve' && !o.reserve && (reserveOrder || (!waypoint && (g.auto || s === 1))),
       route: !!waypoint,
       supply: !u.ammo && u.maxAmmo && (r.ammo > 0 || hasSupply(this, u)),
       breakContact: rout || (u.role === 'apc' && u.hp < 29 && r.parts > 0),
@@ -1752,8 +1834,8 @@ export class Sim {
       case 'baseFire': {
         let depth =
           { mg: 11, sniper: 18, at: 16, mortar: 36, fpv: 29, medic: 22, tow: 36, engineer: 24 }[u.role] || 18
-        if (s && c.pressure && !supportRole(u)) {
-          depth = Math.max(2, depth * (this.t > 130 ? 0.4 : 0.74))
+        if (s && c.pressure && ['at', 'mg', 'scout'].includes(u.role) && u.morale > 0.42) {
+          depth = Math.max(3, depth * (u.pressForward ? 0.48 : 0.8))
         }
         if (u.role === 'supply') {
           mark = g.route?.at(-1) || g.start || (u.supplyAmmo ? rear(24, 3 * lane) : P(base.x, base.z + 3))
@@ -1923,6 +2005,7 @@ export class Sim {
         ((this.nav.los(u, t) && d(u, t) <= weapons[this.weapon(u, t)][0]) ||
           memberSight(this, u, t, weapons[this.weapon(u, t)][0])) &&
         ((u.task !== 'retreat' && u.task !== 'seek') || d(u, t) < 9)
+      if (!enemy && !t && !u.service) feintFire(this, u)
       if (u.role !== 'hq' && !u.service && (enemy || (u.task !== 'delay' && u.task !== 'retreat')))
         arm(this, u, enemy || t, ready)
       const destination = u.reloadAt && this.t < u.reloadDeadline ? u.reloadAt : u.endpoint
@@ -2035,7 +2118,6 @@ export class Sim {
     if (this.tick === 1 || this.tick % 5 === 0) {
       for (const s of [0, 1]) this.sense(s)
       rateServices(this)
-      opposing(this)
       coordinateTeams(this)
       for (const s of [0, 1]) {
         this.strategy(s)

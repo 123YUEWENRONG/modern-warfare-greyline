@@ -30,7 +30,13 @@ export const actions = {
     20,
   ),
   seal: spec('封锁线 · 接替警戒', troopers, 'block', '选择已计划封锁的节点。沿线抵达交接，替换原哨。', 21),
-  feint: spec('佯攻 · 回撤', troopers + ' apc', 'path', '抵达后制造接触迹象，半程后自动退回出发地。', 19),
+  feint: spec(
+    '佯攻 · 回撤',
+    troopers + ' apc',
+    'path',
+    '接近指定方向后以实弹牵制，受射界与交战规则约束，半程后脱离。',
+    19,
+  ),
   probe: spec('火力侦察', troopers + ' apc', 'path', '扩大本地搜索，优先复核末点附近报告。主动暴露。', 18),
   decoy: spec('假迹 · 诱饵', troopers + ' engineer', 'point', '到场留下可被识破的假迹，需占用分队。'),
   smoke: spec(
@@ -84,9 +90,9 @@ export const actions = {
   release: spec('恢复自主执行', moving + ' hq', 'none', '撤下本队干预，已消耗的资源不返还。', 0),
 }
 export const levels = {
-  training: { name: '熟悉操作', army: 0.65, training: 0.75, armor: 60, interval: 0 },
-  standard: { name: '实战', army: 0.81, training: 0.88, armor: 82, interval: 50 },
-  hard: { name: '强敌', army: 1, training: 1, armor: 100, interval: 33 },
+  training: { name: '熟悉操作', army: 0.65, training: 0.75, armor: 60 },
+  standard: { name: '实战', army: 0.81, training: 0.88, armor: 82 },
+  hard: { name: '强敌', army: 1, training: 1, armor: 100 },
 }
 export const budgets = {
   light: { name: '宽裕', max: 120, rate: 1.95, band: 4, period: 12, count: 4 },
@@ -139,7 +145,8 @@ export function initStaff(s, options) {
     direct: null,
     notices: [],
     history: [],
-    nextMove: 27,
+    knowledge: { seen: {}, posts: [] },
+    pressureStats: { ticks: 0, rounds: 0, chains: 0 },
     shifts: {},
     signal: 0,
     batteries: 1,
@@ -217,6 +224,7 @@ export function note(s, i, status, title, reason, result, u, chain, changes = fa
   b.history.push(log)
   b.notices.unshift(log)
   if (b.notices.length > 20) b.notices.pop()
+  if (i && ['谋划', '反击', '重整', '佯攻', '降级'].includes(status)) s.log(i, title + ' · ' + reason)
   if (['拒绝', '中断', '确认', '完成'].includes(status))
     s.log(i, status + ' · ' + title + ' · ' + (status === '确认' ? result : reason), 1)
   return log
@@ -257,6 +265,7 @@ export const redirectable = (u) =>
   !u.action?.passive
 export function allowed(s, u, d) {
   if (!living(u)) return '分队失能'
+  if (d.kind === 'feint' && !u.ammo) return '佯攻缺少弹药'
   const a = actions[d.kind]
   if (!a?.roles.includes(u.role)) return '该兵种无法执行'
   if (d.kind === 'release') return u.directive ? '' : '目前没有小队干预'
@@ -398,12 +407,15 @@ export function handleOrder(s, q) {
     route,
     idx: 0,
     origin: point(u),
+    committed: u.n,
+    rounds: 0,
     start,
     until: start + seconds,
     chain: q.chain,
     point: route.at(-1),
     elapsed: 0,
   })
+  if (!b.quiet && d.kind !== 'silent') leave(s, u, 'radio')
   u.nextPlan = u.serviceCheck = u.checkDelivery = 0
   u.endpoint = null
 
@@ -462,6 +474,7 @@ export function endOrder(s, u, why, ok = true) {
   if (t.kind === 'sweep' || t.kind === 'relay' || t.kind === 'decoy')
     if (u.action?.passive && !u.service) mirror(s, u, null)
   if (t.kind === 'seal' && b.shifts[t.code]?.id === u.id) delete b.shifts[t.code]
+  if (t.kind === 'feint') why += ' · 本段实耗 ' + t.rounds + ' 份弹药'
   if (t.kind === 'supply') u.leg = null
   if (t.kind === 'relocate' && ok) u.relayPosition = point(u)
   u.directive = null
@@ -483,7 +496,7 @@ export function inSector(u, p) {
   const t = u.directive
   if (!t?.active) return true
   if (distance(u, p) < 4) return true
-  if (t.kind === 'retreat') return false
+  if (t.kind === 'retreat' || t.returning) return false
   if (t.kind === 'focus' && t.assist) return t.subject === p.id && (!t.aim || distance(t.aim, p) < 5)
   if (!['ambush', 'cover'].includes(t.kind)) return true
   if (distance(u, t.route[0]) > 3) return t.kind !== 'ambush'
@@ -586,7 +599,7 @@ export function workIntent(s, u, dt) {
       return true
     }
     s.resources[u.side].parts--
-    b.posts.push({ ...point(u), until: s.t + 88 })
+    b.posts.push({ ...point(u), until: s.t + 88, id: -(1 + s.tick * s.units.length + u.id) })
     leave(s, u, 'antenna')
     endOrder(s, u, '临时中继已工作 · 88 秒')
   } else if (type === 'decoy') {
@@ -670,6 +683,7 @@ function maintain(s, u, b, dt) {
   if (t.outage > 4 || u.morale < 0.18) return endOrder(s, u, '失联或士气过低，转入自主', false)
   if (s.t >= t.until) {
     const incomplete =
+      (t.kind === 'feint' && !t.rounds) ||
       ['sweep', 'decoy', 'relay', 'smoke', 'repair', 'tow', 'loot', 'evacuate', 'supply', 'drone'].includes(
         t.kind,
       ) ||
@@ -697,18 +711,24 @@ function maintain(s, u, b, dt) {
       u.nextPlan = 0
     }
   }
+  if (t.assist && !b.quiet && s.tick % 20 === 0) leave(s, u, 'radio')
   if (t.kind === 'feint') {
-    if (!t.fake && distance(u, t.point) < 6) {
-      leave(s, u, 'decoy')
-      leave(s, u, 'noise')
-      t.fake = true
+    if (!t.contact && t.rounds > 0) {
+      t.contact = true
+      note(s, u.side, '佯攻', u.name + ' 建立火力接触', '已消耗实弹', '暴露位置 · 按时脱离', u, t.chain)
     }
     if (!t.returning && s.t >= (t.start + t.until) / 2) {
       t.returning = true
       u.nextPlan = 0
     }
   }
-  if (t.returning && distance(t.origin, u) < 2) return endOrder(s, u, '完成脱离')
+  if (t.returning && distance(t.origin, u) < 2)
+    return endOrder(
+      s,
+      u,
+      t.kind !== 'feint' ? '完成脱离' : t.rounds ? '佯攻脱离' : '未形成有效射界，佯攻中止',
+      t.kind !== 'feint' || !!t.rounds,
+    )
   if (t.kind === 'rally' && distance(u, t.point) < 4 && !u.seen.length) {
     u.fatigue = clamp(u.fatigue - dt * 0.014)
     u.morale = clamp(u.morale + dt * 0.004)
@@ -724,6 +744,23 @@ export function upkeep(s) {
     const i = b.side,
       units = s.units.filter((v) => v.side === i && v.directive)
     for (const u of units) maintain(s, u, b, dt)
+    // Credit only acknowledged, active teams on distinct axes. Do not
+    // count plans in the queue, aborted orders or the disengagement leg.
+    const fronts = units.filter(
+      (u) =>
+        living(u) &&
+        current(s, u)?.active &&
+        !u.directive.returning &&
+        u.directive.code &&
+        ['move', 'feint', 'probe'].includes(u.directive.kind),
+    )
+    if (
+      fronts.some((u) =>
+        fronts.some((v) => u.directive.code !== v.directive.code && u.directive.kind !== v.directive.kind),
+      )
+    )
+      b.pressureStats.ticks++
+
     b.quiet = units.some((u) => current(s, u)?.kind === 'silent')
     b.ew = units.some((u) => current(s, u)?.kind === 'jam' && u.deployed)
     const n = units.filter((u) => u.directive).length
@@ -745,8 +782,11 @@ export function transmit(s, q) {
     b = s.staff[i],
     d = q.patch.directive,
     u = s.units[d?.uid - 1]
-  const why =
-    s.band[i] < q.slots
+  const timed = d || q.patch.plan || q.patch.reserve != null
+  const offline = s.command[i].link < 0.23
+  const why = offline
+    ? '指挥网中断'
+    : s.band[i] < q.slots
       ? '带宽排队'
       : b.attention < q.cost
         ? '注意力不足'
@@ -754,13 +794,17 @@ export function transmit(s, q) {
           ? '目标分队失联'
           : ''
   if (why) {
-    if (s.t - q.sent > rules.wait) {
-      if (d) {
-        q.done = true
-        note(s, i, '拒绝', q.text, why + ' · 传递超时', '恢复自主', null, q.chain)
-        return false
+    // Standing L1 orders wait FIFO for bandwidth, never spending a nonexistent slot.
+    if ((timed || offline) && s.t - q.sent > rules.wait) {
+      q.done = true
+      if (b.operations) {
+        if (q.patch.plan) b.operations.front = null
+        if (q.patch.reserve != null) b.operations.reserveAt = s.t + 2
       }
-      // Keep L1 commands available over a slow fallback channel.
+      if (q.patch.mission === 'withdraw') s.command[i].regrouped = false
+      if (q.patch.reserve != null) s.command[i].reserveTip = false
+      note(s, i, '拒绝', q.text, why + ' · 传递超时', '恢复自主', null, q.chain)
+      return false
     } else {
       q.eta += 1
       if (q.waiting !== why) {
@@ -776,60 +820,7 @@ export function transmit(s, q) {
   else note(s, i, '下达', q.text, '通信确认', '耗时 ' + (s.t - q.sent).toFixed(1) + ' 秒', null, q.chain, true)
   return true
 }
-export function opposing(s) {
-  const i = 1,
-    b = s.staff[i],
-    n = levels[s.scenario.difficulty]
-  if (
-    !n.interval ||
-    s.t < b.nextMove ||
-    s.orders[i].mission === 'withdraw' ||
-    s.queue.some((q) => q.side === i)
-  )
-    return
-  b.nextMove = s.t + n.interval
-  const batch = s.units.filter(
-    (u) =>
-      u.side === i && living(u) && !u.directive && !u.constructId && !u.nodeJob && !u.service && u.link > 0.32,
-  )
-  const score = (o) =>
-    s.intel[i]
-      .filter((e) => !e.disabled && s.t - e.time < 10 && distance(e, o) < 25)
-      .reduce((v, e) => v + e.confidence, 0) + (o.owner !== i ? 4 : 0)
-  const [main, weak, flank] = [...s.objectives].sort((a, b) => score(b) - score(a))
-  const send = (u, kind, route, seconds = 26) => {
-    if (u) s.order({ directive: { uid: u.id, kind, route: route.map(point), seconds } }, i)
-  }
-  const find = (role) => batch.find((u) => u.role === role && u.suppression < 0.5)
-  const line = batch.filter((u) => u.role === 'rifle' && !u.postGoal)
-  const scout = find('scout')
-  const strong = n.interval < 40
-  const flankTurn = Math.floor((s.t - 27) / n.interval) % 2 === 0
-  // Rotate the third priority. A saturated staff cannot run four jobs at once.
-  const jam = () => {
-    if (strong && find('hq')?.deployed && b.batteries > 0.35) send(find('hq'), 'jam', [], 15)
-  }
-  send(line[0], 'move', [main], 34)
-  send(scout, 'feint', [weak], 28)
-  if (!flankTurn) jam()
-  if (strong || s.t > 70)
-    send(
-      line.at(1),
-      'probe',
-      [{ x: flank.x + 4, z: clamp(flank.z + (flank.z > 0 ? 9 : -9), -46, 46) }, flank],
-      38,
-    )
-  if (flankTurn) jam()
-  note(
-    s,
-    i,
-    '谋划',
-    '主攻 ' + main.code + ' · 佯攻 ' + weak.code + ' · 渗透 ' + flank.code,
-    '按本方报告与失守点重排',
-    '分队须经链路确认',
-  )
-}
-
+export { opposing } from './opposition.js'
 export function directKinds(u) {
   if (u.carry) return ['evacuate']
   return (

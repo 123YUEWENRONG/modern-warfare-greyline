@@ -296,10 +296,15 @@ test('实战及强敌按报告下达小队意图，仍要通过相同的命令�
   s.t = 31
   unit(s, 'hq', 1).deployed = true
   opposing(s)
+  assert.ok(s.queue[0].patch.plan)
+  const orders = s.queue.slice(1).map((q) => q.patch.directive)
   assert.deepEqual(
-    s.queue.map((q) => q.patch.directive.kind),
-    ['move', 'feint', 'probe', 'jam'],
+    orders.map((d) => d.kind),
+    ['move', 'feint', 'probe'],
   )
+  assert.equal(new Set(orders.map((d) => d.uid)).size, 3)
+  assert.equal(new Set(orders.map((d) => d.code)).size, 3)
+  assert.ok(!s.queue.some((q) => q.patch.directive?.kind === 'jam'), '没有截获电讯不能凭空判断干扰时机')
   assert.ok(s.queue.every((q) => q.side && q.eta > s.t))
   assert.equal(s.staff[1].attention, 100)
 })

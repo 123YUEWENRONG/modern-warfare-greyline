@@ -1,3 +1,4 @@
+import { friendly, hostile } from './factions.js'
 import { retargetGroups } from './nodes.js'
 import { WorksPlanner } from './worksPlanner.js'
 import { $, icon, mark, plan, names, theaters, clock } from './ui.js'
@@ -353,7 +354,7 @@ export class Planner {
       const picked = units.filter((u) => this.selection.has(u.id))
       caption.innerHTML = `<b id="pselected" aria-live="polite">${picked.length ? '已选 ' + summary(picked) : '拖动框选，点按增减'}</b><span>${picked.map((u) => u.name).join('、') || '选择目标组后确认编入'}</span>${bt('assign', '编入' + g.name + '组', false, picked.length ? '' : 'disabled')}`
     } else {
-      caption.innerHTML = `<b>${g.name}组 · ${strength(active)} 人</b><span>${{ route: '点据点选目标，点空地或划线设路线', goal: '点击任意位置或据点，指定最终目标', start: '在西侧蓝色区域选择集结位置', pan: '拖动平移，双指或滚轮缩放' }[this.mode]}</span><small>164 × 110 m</small>`
+      caption.innerHTML = `<b>${g.name}组 · ${strength(active)} 人</b><span>${{ route: '点据点选目标，点空地或划线设路线', goal: '点击任意位置或据点，指定最终目标', start: '在西侧红色区域选择集结位置', pan: '拖动平移，双指或滚轮缩放' }[this.mode]}</span><small>164 × 110 m</small>`
     }
     this.canvas.setAttribute(
       'aria-label',
@@ -516,14 +517,14 @@ export class Planner {
       const q = this.screen(z)
       const x = q.x - (z.w * f) / 2,
         y = q.y - (z.d * f) / 2
-      c.strokeStyle = '#72cbff96'
+      c.strokeStyle = friendly + 'db'
       c.lineWidth = 1.3
-      c.fillStyle = this.mode === 'start' ? '#78bfea4a' : '#71bfe51a'
+      c.fillStyle = this.mode === 'start' ? friendly + '50' : friendly + '24'
       c.fillRect(x, y, z.w * f, z.d * f)
       c.setLineDash([6, 4])
       c.strokeRect(x, y, z.w * f, z.d * f)
       c.setLineDash([])
-      text({ x: z.x, z: z.z - z.d / 2 + 3.5 }, '部署区', '#a7ddff', 0, small ? 10 : 12)
+      text({ x: z.x, z: z.z - z.d / 2 + 3.5 }, '部署区', '#ffaba5', 0, small ? 10 : 12)
     }
     for (const u of this.s.units)
       if (u.side === 1 && u.n && !u.wreck && this.b.world.visible(u)) {
@@ -531,7 +532,7 @@ export class Planner {
         c.save()
         c.translate(p.x, p.y)
         c.rotate(0.785)
-        c.fillStyle = '#fc7059'
+        c.fillStyle = hostile
         c.fillRect(-4, -4, 8, 8)
         c.restore()
       }
@@ -568,7 +569,7 @@ export class Planner {
           c.restore()
         }
       }
-      for (const p of pts) dot(p, active ? 5 : 3.5, col, '#09171c', 1.5)
+      for (const p of pts) dot(p, active ? 5 : 3.5, friendly, active ? '#ffe9de' : '#32151a', 1.4)
       if (active || (g.start && !small))
         text(start, g.name + (g.delay && this.deploy ? ' +' + g.delay + 's' : ''), col, -18, small ? 11 : 13)
     }
@@ -597,8 +598,7 @@ export class Planner {
         )
     }
     if (this.tab === 'works') {
-      for (const [i, path] of this.paths.entries())
-        for (const u of path.pts) dot(u, 3, teams[i].color, '#09171c', 1)
+      for (const [i, path] of this.paths.entries()) for (const u of path.pts) dot(u, 3, friendly, '#31161c', 1)
     }
     this.builder.draw(line, dot, text)
     if (this.tab === 'works') return
@@ -607,8 +607,8 @@ export class Planner {
       if (this.box) {
         const { a, b } = this.box
         c.save()
-        c.fillStyle = '#73d6ff26'
-        c.strokeStyle = '#d7f5ff'
+        c.fillStyle = friendly + '26'
+        c.strokeStyle = '#ffd6d4'
         c.lineWidth = 1.6
         c.fillRect(a.x, a.y, b.x - a.x, b.y - a.y)
         c.setLineDash([5, 3])
@@ -619,7 +619,7 @@ export class Planner {
         for (const u of path.pts) {
           const selected = chosen.has(u.id)
           if (selected) dot(u, 8, '#092127', '#ffffff', 1.8)
-          dot(u, selected ? 5 : 4.6, teams[i].color, '#09171c', 1.3)
+          dot(u, selected ? 5 : 4.6, friendly, teams[i].color, 1.3)
         }
       return
     }
@@ -757,7 +757,7 @@ export class Planner {
       }
       if (op === 'start') {
         if (Math.abs(p.x - zone.x) > zone.w / 2 || Math.abs(p.z - zone.z) > zone.d / 2) {
-          this.app.toast('请在蓝色部署区内选择集结点')
+          this.app.toast('请在红色部署区内选择集结点')
           this.draw()
           return
         }

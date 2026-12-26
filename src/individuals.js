@@ -1,3 +1,4 @@
+import { inSector } from './command.js'
 // Independent soldiers share orders, the squad's weapon cycle and its finite
 // supply ledger. Their choices belong to the fixed simulation, never the rig.
 // No decision here advances the battle's random number stream.
@@ -138,7 +139,7 @@ export function memberSight(s, u, t, range) {
 }
 
 function authorized(s, u, t, m) {
-  if (!exists(t) || t.side === u.side) return false
+  if (!exists(t) || t.side === u.side || !inSector(u, t)) return false
   const weapon = s.weapon(u, t),
     range = weapons[weapon][0]
   const r = dist2(m, t)

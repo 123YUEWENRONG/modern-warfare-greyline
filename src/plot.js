@@ -453,7 +453,9 @@ export function plot(b) {
     }
     if (full) {
       const t = friend
-        ? u.name +
+        ? names[u.role] +
+          ' · ' +
+          u.name +
           (u.n && !['apc', 'supply', 'tow', 'hq'].includes(u.role) ? ' ' + u.n + '人' : '') +
           ' · ' +
           (tag?.name || u.state)

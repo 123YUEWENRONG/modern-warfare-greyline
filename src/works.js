@@ -234,6 +234,7 @@ function threat(s, u, p) {
   )
 }
 const committed = (s, u) =>
+  !!u.directive ||
   u.carry ||
   u.service ||
   u.towId ||

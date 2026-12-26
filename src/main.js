@@ -1,3 +1,4 @@
+import { scenarioMenu, scenarioName, introduction, staffReport } from './staffUI.js'
 import { Sim } from './sim.js'
 import { openNodes } from './nodeUI.js'
 import { landscape, rotateButton } from './landscape.js'
@@ -28,14 +29,14 @@ const game = $('#game'),
   modal = $('#modal')
 function read(key, def) {
   try {
-    return JSON.parse(localStorage.getItem((key === 'settings' ? 'gl1.' : 'gl2.2.') + key)) ?? def
+    return JSON.parse(localStorage.getItem((key === 'settings' ? 'gl1.' : 'gl2.3.') + key)) ?? def
   } catch {
     return def
   }
 }
 function write(key, val) {
   try {
-    localStorage.setItem((key === 'settings' ? 'gl1.' : 'gl2.2.') + key, JSON.stringify(val))
+    localStorage.setItem((key === 'settings' ? 'gl1.' : 'gl2.3.') + key, JSON.stringify(val))
     return true
   } catch {
     return false
@@ -153,11 +154,11 @@ const app = {
    <div class="menuactions">
     ${btn(resume ? 'continue' : 'new', '<span>' + icon('play', 18) + (resume ? '继续战役' : '开始战役') + '</span>' + icon('next', 24), 'primary launch')}
     ${resume ? btn('new', icon('reset') + '新战役', 'menulink') : ''}
-    ${btn('help', icon('book') + '指挥手册', 'menulink')}
+    ${btn('intro', icon('book') + '游戏介绍与兵种速查', 'menulink sf-menu-intro')}
     ${btn('options', icon('settings') + '游戏设置', 'menulink')}
    </div>
   </div>
-  <footer class="splashfoot"><span><i class="light"></i> 单人战役　<span class="muted">/　战术即时战略</span></span>${dl}<span class="mono version">GL–01　 /　 V 2.2</span></footer></main>`
+  <footer class="splashfoot"><span><i class="light"></i> 单人战役　<span class="muted">/　战术即时战略</span></span>${dl}<span class="mono version">GL–01　 /　 V 2.3</span></footer></main>`
   },
   restart() {
     let seed = this.save ? Math.floor(Math.random() * 85000) + 1000 : 337
@@ -211,6 +212,7 @@ const app = {
    <p class="note">${c.policy ? [...c.sequence].map((code) => code + ' ' + { take: '夺取', block: '封锁', drop: '放弃' }[c.policy.modes[code]]).join('　') : '点击地图选首攻，打开节点指挥可改封锁与弃守。'}　限时 7 分钟</p></section>
    <section class="prep">
     <div class="pair"><h3>战前准备</h3><span class="amber">整备点　<b>${budget}</b></span></div>
+    ${btn('scenario', icon('settings', 17) + '<b>对局设置</b><span>' + scenarioName(c) + '</span>' + icon('chevron', 15), 'sf-brief')}
     <div class="prepnav">${btn('prepare/doctrine', '指挥学说', shop ? '' : 'current')}${btn('prepare/shop', '物资整备', shop ? 'current' : '')}</div>
     ${
       shop
@@ -405,10 +407,10 @@ const app = {
     const highlights = logs.length ? table(logs) : '<p class="muted">该类别无记录</p>'
     game.innerHTML = `<main class="backdrop"><section class="room report">
    <header class="roomtop"><div class="row">${mark}<strong>战后复盘</strong>　<span class="muted">${theaters[this.c.theater].name}　/　控制 ${held} 处</span></div>
-    <small class="mono">${this.foff ? '全图观察记录　 /　 ' : ''}SEED　${s.seed}　·　${clock(s.t)}</small></header>
+    <small class="mono">${this.s.scenario.assist ? '单机辅助 / ' : ''}${this.foff ? '全图观察记录　 /　 ' : ''}SEED　${s.seed}　·　${clock(s.t)}</small></header>
    <div class="briefgrid">
     <div class="paper">
-    <div class="pair"><h2>${win ? '区域已控制' : '行动失利'}</h2><span class="stamp ${win ? '' : 'redstamp'}">${win ? '任务完成' : '未达目标'}</span></div>
+    <div class="pair"><h2>${win ? '行动成功' : s.result.partial ? '部分成功' : '行动失利'}</h2><span class="stamp ${win ? '' : 'redstamp'}">${win ? '任务完成' : s.result.partial ? '可以继续' : '未达目标'}</span></div>
     <p>${reason}。${s.objectives.map((o) => o.code + ' ' + o.label + ' · ' + o.status).join('　')}，我方平均士气 ${pct(s.command[0].morale)}。</p>
     <canvas id="routeChart" class="chart"></canvas>
     <div class="row scrub">${ib('replay', 'play', '播放轨迹')}<input id="scrub" aria-label="回放时间" type="range" min="0" max="${s.t}" step="0.1" value="${this.reportData.until}"><time id="cursor"></time>
@@ -431,6 +433,7 @@ const app = {
     <div class="record"><div class="stats">${Object.entries(statsRow)
       .map(([k, n]) => '<div><b>' + n + '</b>' + k + '</div>')
       .join('')}</div>
+    ${btn('staffReport', icon('pulse', 15) + ' 指挥复盘 · 改令与保障变化 ' + icon('chevron', 14), 'sf-quick')}
     ${actionSummary(s)}
     <p class="note">${enemy.length ? '对方动向　' + enemy.map((l) => clock(l.t) + ' ' + l.text).join('。') : '对方未发出反击或撤退指令。'}</p>
     <div class="tabs">${Object.entries({ main: '要点', fire: '火力', aid: '保障', all: '全部', enemy: '敌方' })
@@ -509,7 +512,7 @@ const app = {
             '</time><b class="' +
             (r.win ? 'cyan' : 'danger') +
             '">' +
-            (r.win ? '完成' : '失利') +
+            (r.win ? '完成' : r.partial ? '部分成功' : '失利') +
             (r.debug ? ' · 调试' : '') +
             '</b></div>',
         )
@@ -523,6 +526,8 @@ const app = {
     this.dialog(
       '指挥手册',
       `<div class="manual">
+    ${btn('intro', '游戏介绍与兵种速查', 'sf-quick')}
+    <h3>00　先看参谋</h3><p>默认由小队按任务自主行动。按 T 或手机点「参谋」查看风险和命令，点「小队指令」选职责和意图。地图支持拖线与点选。看「收发记录」可查延迟、拒绝原因并处理审批。调整封锁先去「节点指挥」指定节点。额外胜利目标、带宽、敌方强度和单机接管均在战前「对局设置」选择。</p>
     <h3>01　部署与编组</h3><p>点击简报地图上的据点设为首攻目标，也可直接调整夺点顺序。选「推演部署」打开战术图，在推演地图点「框选」，拖框选取己方小队，选组后点击「编入」。上方统计徒步人员，车辆和中继单列。点选集结点，依次点图或拖动画线，再指定任务和目标。手机可双指缩放，战场中双指旋转。直接进入后按播放键，部队会自主行动。</p>
     <h3>02　节点任务</h3><p>三个节点同时开放。夺取依次需要清剿、排爆、恢复、警戒和接网。A 提供通信覆盖，B 用于就近补给，C 接应撤离和后送。接入更多节点会延伸覆盖并加速配送。敌军反击、设施受损或作业受阻会中断服务。7 分钟内完成三处接网、两处接网并封锁第三处，或至少一处接网并瓦解敌方作战分队，即可获胜。</p>
     <p>简报或战中打开「节点指挥」设置优先顺序、学说、作业规程与预备队。封锁需要有弹药的警戒队到场并维持通信。放弃会停止值守并移出自动序列。选择安全作业须等工兵到场，选择就地抢通可让步兵慢速排障。战中重排需等通信确认。</p>
@@ -542,6 +547,7 @@ const app = {
       切换速度: '1 至 4',
       定位据点: 'C',
       推演部署: 'P',
+      参谋态势板: 'T',
       选择地域: 'G',
       切换迷雾: 'F',
       通信记录: 'L',
@@ -575,6 +581,15 @@ const app = {
     const b = this.b
     if (k !== 'pause') this.sound.ui('click')
     switch (k) {
+      case 'intro':
+        introduction(this)
+        break
+      case 'scenario':
+        scenarioMenu(this)
+        break
+      case 'staffReport':
+        staffReport(this)
+        break
       case 'continue':
         this.resume()
         break
@@ -665,6 +680,10 @@ const app = {
           sequence: this.draft.sequence,
           climate: this.draft.climate,
           policy: this.draft.policy,
+          difficulty: this.draft.difficulty,
+          budget: this.draft.budget,
+          assist: this.draft.assist,
+          mission: this.draft.mission,
         }
         this.draft.spent = []
         this.brief()
@@ -709,7 +728,9 @@ const app = {
           btn('inspect', icon('pulse') + '动作诊断' + icon('chevron', 14), 'ax-access') +
             '<p>当前带宽 ' +
             s.band[0] +
-            '/3　·　士气 ' +
+            '/' +
+            s.limits.band +
+            '　·　士气 ' +
             pct(s.command[0].morale) +
             '　·　链路 ' +
             pct(s.command[0].link) +

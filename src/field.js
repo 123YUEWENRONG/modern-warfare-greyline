@@ -14,17 +14,32 @@ const pos = (u) => ({ x: u.x, z: u.z })
 const firing = new Set(['single', 'short', 'long'])
 const jobs = new Set(['melee', 'jam', 'barrel', 'reload', 'switchAmmo', 'setup', 'camo', 'smoke', ...firing])
 
-const combatDrill = (u) => u.drill?.mode === 'cover' || u.drill?.mode === 'guard'
+const combatDrill = (u) =>
+  (u.directive?.active && u.directive.kind === 'cover') ||
+  u.drill?.mode === 'cover' ||
+  u.drill?.mode === 'guard'
 export const locked = (u) => jobs.has(u.action?.id)
 export const signature = (u) => {
   const hull = vehicle(u) ? 1.2 : 1 - 0.15 * (u.cover || 0)
   const conspicuous = (u.camouflaged ? 0.64 : 1) * clamp(u.action?.exposure ?? 1, 0.5, 1.3)
-  return hull * clamp(conspicuous + (u.firing ? 0.18 : 0), 0.46, 1.24)
+  return (
+    hull *
+    (u.manual ||
+    (u.directive?.active &&
+      (['probe', 'feint', 'jam'].includes(u.directive.kind) ||
+        (u.directive.kind === 'supply' && u.directive.urgent)))
+      ? 1.18
+      : u.directive?.active && u.directive.kind === 'silent'
+        ? 0.73
+        : 1) *
+    clamp(conspicuous + (u.firing ? 0.18 : 0), 0.46, 1.24)
+  )
 }
 export function sightRange(s, u) {
   const sky = 1 - 0.09 * (s.weather?.wet || 0) - 0.06 * (s.weather?.snow || 0)
   return (
     u.sight *
+    (u.directive?.active && u.directive.kind === 'probe' ? 1.13 : 1) *
     sky *
     (s.stage === 2 ? 0.88 : 1) *
     (1 - 0.33 * u.suppression) *

@@ -170,6 +170,9 @@ test('前送任务断链停止定位和交付，近距接应仍能交接', () =>
   const rounds = stock.ammo + truck.supplyAmmo
   resupply(s, truck, 0.1)
   assert.equal(truck.deliveryId, hull.id)
+  assert.equal(truck.state, '装载中')
+  assert.equal(truck.supplyAmmo, 0)
+  assert.equal(stock.ammo, rounds)
   hull.radioQuality = 0
   resupply(s, truck, 0.1)
   assert.equal(truck.deliveryId, null)
@@ -177,9 +180,14 @@ test('前送任务断链停止定位和交付，近距接应仍能交接', () =>
   assert.ok(s.events.some((e) => e.kind === 'interrupt' && e.reason === '通信中断'))
   Object.assign(hull, { x: truck.x + 1, z: truck.z })
   assert.equal(hasSupply(s, hull), true)
-  for (let i = 0; i < 35; i++) {
+  for (let i = 0; i < 45; i++) {
     s.t = ++s.tick / 10
     resupply(s, truck, 0.1)
+    if (i === 25) {
+      assert.equal(truck.state, '卸载补给')
+      assert.equal(hull.ammo, 0)
+      assert.equal(stock.ammo + truck.supplyAmmo, rounds)
+    }
   }
   assert.equal(hull.ammo, hull.maxAmmo)
   assert.equal(stock.ammo + truck.supplyAmmo + hull.ammo, rounds)

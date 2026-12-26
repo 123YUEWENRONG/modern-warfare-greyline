@@ -104,9 +104,14 @@ test('通信站与补给站协同，补给车前装消耗总库存，受损仅�
   assert.equal(serviceBase(s, truck, 'depot'), b)
   rifle.ammo = 0
   const stock = s.resources[0].ammo
-  for (let i = 0; i < 16 && !rifle.ammo; i++) {
+  for (let i = 0; i < 25 && !rifle.ammo; i++) {
     s.t = ++s.tick / 10
     resupply(s, truck, 0.1)
+    if (i === 0) {
+      assert.equal(truck.state, '装载中')
+      assert.equal(rifle.ammo, 0)
+      assert.equal(s.resources[0].ammo, stock)
+    }
   }
   assert(rifle.ammo > 0)
   assert.equal(stock, s.resources[0].ammo + truck.supplyAmmo + rifle.ammo)

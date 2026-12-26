@@ -71,6 +71,11 @@ export function quarry(stage) {
   return {
     stage,
     theater: 'quarry',
+    tunnels: [
+      { id: 1, a: { x: -33.5, z: -15 }, b: { x: -2.7, z: -15 } },
+      { id: 2, a: { x: -27, z: 14 }, b: { x: -6.8, z: 14 } },
+      { id: 3, a: { x: 9, z: 12 }, b: { x: 24, z: 12 } },
+    ],
     sites: quarrySites.map((s) => s.slice()),
     obstacles,
     roads: rects([

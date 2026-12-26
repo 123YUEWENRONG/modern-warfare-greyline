@@ -101,6 +101,11 @@ export function makeMap(stage = 0, theater = 'village') {
       trenches,
       mud,
       bridges,
+      sites: [
+        [20, -27, '北岸泵站'],
+        [23, 27, '南岸船坞'],
+        [0, 0, '中央大桥'],
+      ],
       roads: [
         { x: -42, z: 0, w: 5, d: 111 },
         { x: 42, z: 0, w: 5, d: 111 },

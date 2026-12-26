@@ -1,3 +1,5 @@
+import { note } from './command.js'
+import { blockade } from './services.js'
 // The public state is a view for side 0. Ownership and connectivity are
 // separate: a guard can cut a route without acquiring the facility.
 import { event, mirror, cancel } from './atoms.js'
@@ -8,7 +10,7 @@ const phases = ['清剿', '排爆', '恢复', '警戒', '接网']
 const effects = ['中继已接通 · 延伸无线覆盖', '前送站开放 · 车辆就近装载', '接应点开放 · 伤员后送与重整']
 const d = (a, b) => Math.hypot(a.x - b.x, a.z - b.z)
 const pt = ({ x, z }) => ({ x, z })
-const live = (u) => u && u.n > 0 && !u.disabled && !u.wreck
+const live = (u) => u && u.n > 0 && !u.disabled && !u.wreck && !u.transit
 const line = (u) =>
   live(u) && ['rifle', 'reserve', 'scout', 'mg', 'sniper', 'at', 'apc', 'engineer'].includes(u.role) && !u.carry
 const free = (s, u) =>
@@ -19,6 +21,7 @@ const free = (s, u) =>
   !u.service &&
   !u.towId &&
   !u.constructId &&
+  (!u.directive || ['move', 'guard', 'seal', 'probe'].includes(u.directive.kind)) &&
   !(u.departure > s.t) &&
   u.fatigue < 0.94
 const guard = (u) => line(u) && u.role !== 'apc' && u.suppression < 0.73 && u.morale > 0.17
@@ -43,10 +46,17 @@ function reviewed(p, base) {
   return a
 }
 export function initNodes(s, policy) {
+  s.junctions = Object.fromEntries(
+    ['AB', 'AC', 'BC'].map((key) => {
+      const [a, b] = [...key].map((code) => s.objectives['ABC'.indexOf(code)])
+      return [key, s.nav.free({ x: (a.x + b.x) / 2, z: (a.z + b.z) / 2 }, 0.6)]
+    }),
+  )
   s.network = [0, 1].map((side) => ({
     policy: reviewed(side ? null : policy, defaultPolicy(side ? 'ABC' : s.prioritySequence, s.doctrine[side])),
     posts: {},
     routes: [],
+    cuts: {},
     online: [],
     relay: null,
     depot: null,
@@ -114,6 +124,56 @@ function pause(s, o, why) {
   j.reason = why
   j.paused = true
 }
+// Physical segment control is resolved by the world. The affected side
+// receives a lost-link event only; no opponent ID or position is transmitted.
+export function crossing(s, a, b) {
+  return s.junctions[[a.code, b.code].sort().join('')]
+}
+export function checkCrossings(s) {
+  for (const [side, net] of s.network.entries()) {
+    if (net.lastCrossing === s.tick) continue
+    net.lastCrossing = s.tick
+    for (const key of ['AB', 'AC', 'BC']) {
+      if (![...key].every((code) => net.online.includes(code))) {
+        delete net.cuts[key]
+        continue
+      }
+      const p = crossing(s, byCode(s, key[0]), byCode(s, key[1]))
+      const nearby = s.units.filter(
+        (v) =>
+          line(v) && v.ammo > 0 && d(v, p) <= 5 && v.suppression < 0.55 && v.morale > 0.32 && s.nav.los(v, p),
+      )
+      const held =
+        !nearby.some((u) => u.side === side) &&
+        nearby.some((u) => {
+          const order = u.directive
+          if (
+            u.link < 0.28 ||
+            !order?.active ||
+            order.returning ||
+            !['probe', 'ambush', 'move', 'guard'].includes(order.kind)
+          )
+            return false
+          const mark = order.kind === 'ambush' ? order.route[0] : order.point
+          return mark && d(mark, p) < 6
+        })
+      const track = (net.cuts[key] ??= { held: 0, cut: false, ...p })
+      track.held = Math.max(0, Math.min(4, track.held + (held ? 0.5 : -1)))
+      const cut = track.held === 4 || (track.cut && track.held > 0)
+      if (cut !== track.cut) {
+        track.cut = cut
+        note(
+          s,
+          side,
+          '保障',
+          key + ' 联络路' + (cut ? '中断' : '恢复'),
+          cut ? '通路持续受阻，原因待侦察' : '中段已能通行',
+          cut ? '邻站协同减弱，考虑换线或警戒' : '恢复邻站协同',
+        )
+      }
+    }
+  }
+}
 function rebuild(s) {
   for (const [side, net] of s.network.entries()) {
     const list = s.objectives.filter(
@@ -121,7 +181,8 @@ function rebuild(s) {
     )
     net.online = list.map((o) => o.code)
     net.routes = []
-    for (const [i, o] of list.entries()) for (const v of list.slice(i + 1)) net.routes.push(o.code + v.code)
+    for (const [i, o] of list.entries())
+      for (const v of list.slice(i + 1)) if (!net.cuts[o.code + v.code]?.cut) net.routes.push(o.code + v.code)
     net.relay = list.find((o) => o.code === 'A') || null
     net.depot = list.find((o) => o.code === 'B') || null
     net.exit = list.find((o) => o.code === 'C') || null
@@ -173,15 +234,30 @@ function rebuild(s) {
 // Radio benefit follows the connected facilities, not the entire battlefield.
 export function relayGain(s, u) {
   const n = s.network[u.side]
-  if (!n.relay) return 0
-  for (const code of n.online)
-    if (d(u, byCode(s, code)) <= 24 + (n.online.length - 1) * 4) return 0.105 + (n.online.length - 1) * 0.025
-  return 0
+  const b = s.staff[u.side]
+  const extra = b.posts.some((p) => d(p, u) < 20 && s.nav.los(p, u, true)) ? 0.17 : 0
+  if (!n.relay) return extra
+  const k = b.previous ? b.cover : 1
+  for (const code of n.online) {
+    if (code !== 'A' && n.cuts['A' + code]?.cut) continue
+    const p = byCode(s, code)
+    if (d(u, p) <= (24 + (n.online.length - 1) * 4) * (0.48 + 0.52 * k))
+      return extra + (0.105 + (n.online.length - 1) * 0.025) * k * (s.nav.los(p, u, true) ? 1 : 0.68)
+  }
+  return extra
 }
 export function serviceBase(s, u, channel) {
   const home = s.bases[u.side],
     station = s.network?.[u.side]?.[channel]
-  return station && d(u, station) < d(u, home) ? station : home
+  const b = s.staff?.[u.side],
+    t = u.directive
+  if (
+    channel === 'exit' &&
+    (t?.station === 'home' || b?.beds.length >= 2 || (b?.previous && b.capacity <= 0.08))
+  )
+    return home
+  if (channel === 'depot' && b?.previous && b.risk > 0.84 && !b.escort && !t?.urgent) return home
+  return station && ((channel === 'exit' && t?.station === 'C') || d(u, station) < d(u, home)) ? station : home
 }
 export function nextNode(s, side, policy = null) {
   const plan = policy ?? s.network[side].policy
@@ -291,11 +367,28 @@ function assignPosts(s, side) {
           (u.role !== 'reserve' || s.orders[side].reserve) &&
           s.groupFor(u).auto,
       )
+      const shift = s.staff[side].shifts[code],
+        relief = units.find((u) => u.id === shift?.id)
       const first =
-        targets.get(reserve) === site
-          ? reserve
-          : candidates.find((u) => u.id === n.posts[code]) ||
-            candidates.sort((a, b) => d(a, site) - d(b, site))[0]
+        relief && d(relief, site) < 9
+          ? relief
+          : targets.get(reserve) === site
+            ? reserve
+            : candidates.find(
+                (u) =>
+                  u.id === n.posts[code] &&
+                  u.suppression < 0.55 &&
+                  u.fatigue < 0.75 &&
+                  u.ammo > 1 &&
+                  !(s.staff[side][code]?.since < s.t - 50),
+              ) ||
+              candidates.sort(
+                (a, b) =>
+                  d(a, site) +
+                  a.fatigue * 25 +
+                  (a.id === n.posts[code] ? 45 : 0) -
+                  (d(b, site) + b.fatigue * 25 + (b.id === n.posts[code] ? 45 : 0)),
+              )[0]
       if (first) {
         n.posts[code] = first.id
         used.add(first)
@@ -332,6 +425,18 @@ function advance(s, o, j, u) {
   }
   const result = j.stage === 4 ? effects['ABC'.indexOf(o.code)] : '转入' + phases[j.stage + 1]
   record(s, o, j.side, 'success', phase + '完成', u.name + '现场确认', result, u)
+  if (j.stage === 4)
+    note(
+      s,
+      j.side,
+      '保障',
+      o.code + ' · ' + o.name + ' 接网完成',
+      u.name + '现场确认',
+      result,
+      u,
+      j.chain,
+      true,
+    )
   s.log(j.side, o.code + ' ' + o.name + ' · ' + phase + '完成，' + result, j.stage === 4 ? 1 : 0)
   release(s, o)
   j.stage++
@@ -437,7 +542,12 @@ function assess(s, o) {
   o.cutBy = null
   for (const side of [0, 1]) {
     if (s.network[side].policy.modes[o.code] !== 'block' || s.orders[side].mission === 'withdraw') continue
-    const watch = near[side].find(
+    const watch = blockade(
+      s,
+      o,
+      side,
+      near,
+      power,
       (u) =>
         guard(u) &&
         free(s, u) &&
@@ -501,6 +611,7 @@ function assess(s, o) {
 export function updateNodes(s) {
   if (s.tick % 5 !== 0 && s.tick !== 1) return
   for (const code of s.prioritySequence) assess(s, byCode(s, code))
+  checkCrossings(s)
   rebuild(s)
 }
 export function runNodeWork(s, u, dt) {

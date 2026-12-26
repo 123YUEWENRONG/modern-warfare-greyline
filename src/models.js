@@ -1,3 +1,4 @@
+import { tapeColors } from './factions.js'
 // Original field equipment and articulated figures. Units are metres, local +Z is forward.
 import * as T from 'three'
 import { poseSquad } from './motion.js'
@@ -15,7 +16,7 @@ const dark = 0x202522,
   web = 0x544f3e,
   rubber = 0x242422,
   cloth = [0x788263, 0x776b51],
-  tape = [0x4cb6ff, 0xff583c],
+  tape = tapeColors,
   plate = [0x535b40, 0x5a503f],
   trim = [0x76775a, 0x81795d]
 function textiles() {

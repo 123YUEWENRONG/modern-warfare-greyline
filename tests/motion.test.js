@@ -503,3 +503,131 @@ test('单兵状态只显示我方，目标类型需指挥官已确认，支持�
   assert(!card.includes('观察步战车'))
   assert(memberRoster(s, 1, [{ id: 2, role: 'apc' }]).includes('观察步战车'))
 })
+
+test('低帧率也保留步相差异，收枪与据枪由各人接敌状态决定', () => {
+  const members = individuals()
+  for (const m of members) Object.assign(m, { moving: true, mode: 'bound', cover: 0 })
+  const u = group({ members }),
+    s = { t: 0 },
+    cache = new Map()
+  for (let i = 0; i < 30; i++) {
+    for (const m of members) m.z += 0.29
+    walk(s, u, cache, 0.1)
+  }
+  const actors = cache.get(u.id).members
+  assert(new Set(actors.map((a) => a.phase.toFixed(2))).size >= 3)
+  assert(actors.every((a) => a.cradle > 0.65))
+  assert(Math.max(...actors.map((a) => a.holdHeight)) - Math.min(...actors.map((a) => a.holdHeight)) > 0.2)
+  Object.assign(members[0], { moving: false, mode: 'fire', firing: true, lastShot: s.t })
+  Object.assign(members[1], { moving: false, mode: 'seek', suppression: 0.59, posture: 'low' })
+  Object.assign(members[2], { moving: false, mode: 'seek', posture: 'crawl' })
+  let palm = 0
+  for (let n = 0; n < 18; n++) {
+    walk(s, u, cache, 1 / 30)
+    palm = Math.max(palm, actors[2].plant)
+  }
+  assert(actors[0].aim > 0.97 && actors[0].cradle < 0.1)
+  assert(actors[1].tuck > 0.9 && actors[1].kneel > 0.72)
+  assert(palm > 0.9)
+})
+
+test('观察镜先举到眼前，开始移动会收镜，通信员使用背台与天线', () => {
+  const scene = new T.Scene(),
+    models = buildModels(scene)
+  const member = individuals(1)[0]
+  Object.assign(member, { mode: 'watch', cover: 0 })
+  const u = group({ n: 1, role: 'scout', trade: 'observer', members: [member] })
+  const s = { t: 0, units: [u, group({ n: 1, id: 4, role: 'scout', trade: 'signaller' })], casualties: [] }
+  const mesh = (name) => scene.children[0].children.find((m) => m.name === name)
+  models.sync(s, 0.1)
+  assert.equal(mesh('viewer').count, 1)
+  assert.equal(mesh('antenna').count, 1)
+  const matrix = new T.Matrix4()
+  mesh('viewer').getMatrixAt(0, matrix)
+  const y = matrix.elements[13]
+  member.moving = true
+  member.mode = 'move'
+  member.z += 0.22
+  s.t += 0.1
+  models.sync(s, 0.1)
+  mesh('viewer').getMatrixAt(0, matrix)
+  assert(matrix.elements[13] < y - 0.1)
+  for (let i = 0; i < 6; i++) {
+    s.t += 0.1
+    models.sync(s, 0.1)
+  }
+  assert.equal(mesh('viewer').count, 0)
+  models.dispose()
+})
+
+test('护板随个人损坏，分弹箱沿两人间移动，取消交接时立即回到背囊', () => {
+  const scene = new T.Scene(),
+    models = buildModels(scene)
+  const u = group({
+    id: 1,
+    n: 1,
+    kit: 'ammo',
+    spareAmmo: 2,
+    yaw: Math.PI / 2,
+    handoff: { targetId: 2, progress: 0.49 },
+    action: { id: 'handoff', progress: 0.49 },
+  })
+  const v = group({
+    id: 2,
+    n: 1,
+    x: 1.92,
+    yaw: -Math.PI / 2,
+    kit: 'plate',
+    plates: 1,
+    receiving: 1,
+    action: { id: 'handoff', progress: 0.49 },
+  })
+  const s = { t: 0, units: [u, v], casualties: [] }
+  const mesh = (name) => scene.children[0].children.find((m) => m.name === name)
+  const centre = () => {
+    const m = new T.Matrix4()
+    mesh('brick').getMatrixAt(0, m)
+    return m.elements[12]
+  }
+  const snap = structuredClone(s)
+  models.sync(s, 0.1)
+  assert.deepEqual(s, snap)
+  assert.equal(mesh('brick').count, 1)
+  assert.equal(mesh('plate').count, 1)
+  const from = centre()
+  u.handoff.progress = u.action.progress = v.action.progress = 0.8
+  s.t += 0.1
+  models.sync(s, 0.1)
+  assert(centre() > from + 0.44)
+  v.plates = 0
+  u.handoff = v.receiving = u.action = v.action = null
+  s.t += 0.1
+  models.sync(s, 0.1)
+  assert.equal(mesh('plate').count, 0)
+  assert.equal(mesh('brick').count, 1)
+  assert(centre() < from - 0.4)
+  models.dispose()
+})
+
+test('高墙后收拢枪口，低矮沙袋上沿压肩探视，受压即缩回', () => {
+  const wall = { kind: 'wall', x: 0, z: 0.94, w: 2, d: 0.43, h: 2.5, hp: 100 }
+  const s = { t: 0, map: { obstacles: [wall] } }
+  const u = group({ n: 1, cover: 0.8, posture: 'low' })
+  const cache = new Map()
+  let folded = 0,
+    braced = 0
+  for (let i = 0; i < 120; i++) {
+    const [a] = walk(s, u, cache, 0.05)
+    folded = Math.max(folded, a.tuck)
+    assert.equal(a.brace, 0)
+  }
+  wall.h = 1
+  for (let i = 0; i < 120; i++) {
+    const [a] = walk(s, u, cache, 0.05)
+    braced = Math.max(braced, a.brace)
+  }
+  assert(folded > 0.92 && braced > 0.92)
+  u.lastHit = s.t
+  const [a] = walk(s, u, cache, 0.15)
+  assert(a.duck > 0.8 && a.brace < 0.25)
+})

@@ -81,7 +81,7 @@ test('排爆失败造成伤亡，封锁现场并留下标记，不上报排爆�
 })
 test('背负途中疲劳超限改为拖拽，保留伤员归属，移交后解除负重', () => {
   const { s, medic, step, until } = drill()
-  Object.assign(medic, { x: -30, z: 0 })
+  Object.assign(medic, { x: s.bases[0].x + 17, z: 0 })
   const patient = {
     x: medic.x,
     z: medic.z,
@@ -137,7 +137,7 @@ test('陷车时保持挂接，工兵消耗燃料解困，恢复牵引', () => {
 test('缴获空弹仓车辆必须确认身份，接车时重建武器并清除旧方情报', () => {
   const { s, eng, stock, until, step } = drill()
   const hull = s.units.find((v) => v.abandoned)
-  Object.assign(eng, { x: -45, z: 1 })
+  Object.assign(eng, { x: s.bases[0].x + 2, z: 1 })
   Object.assign(hull, {
     x: eng.x,
     z: eng.z,
@@ -170,6 +170,9 @@ test('前送任务断链停止定位和交付，近距接应仍能交接', () =>
   const rounds = stock.ammo + truck.supplyAmmo
   resupply(s, truck, 0.1)
   assert.equal(truck.deliveryId, hull.id)
+  assert.equal(truck.state, '装载中')
+  assert.equal(truck.supplyAmmo, 0)
+  assert.equal(stock.ammo, rounds)
   hull.radioQuality = 0
   resupply(s, truck, 0.1)
   assert.equal(truck.deliveryId, null)
@@ -177,9 +180,14 @@ test('前送任务断链停止定位和交付，近距接应仍能交接', () =>
   assert.ok(s.events.some((e) => e.kind === 'interrupt' && e.reason === '通信中断'))
   Object.assign(hull, { x: truck.x + 1, z: truck.z })
   assert.equal(hasSupply(s, hull), true)
-  for (let i = 0; i < 35; i++) {
+  for (let i = 0; i < 45; i++) {
     s.t = ++s.tick / 10
     resupply(s, truck, 0.1)
+    if (i === 25) {
+      assert.equal(truck.state, '卸载补给')
+      assert.equal(hull.ammo, 0)
+      assert.equal(stock.ammo + truck.supplyAmmo, rounds)
+    }
   }
   assert.equal(hull.ammo, hull.maxAmmo)
   assert.equal(stock.ammo + truck.supplyAmmo + hull.ammo, rounds)

@@ -1,3 +1,4 @@
+import { width as mapWidth, depth as mapDepth } from './frontier.js'
 // Inspect only the commander's network view. A draft never mutates orders,
 // unit positions or the simulated radio queue before the player confirms it.
 import { $, btn, clock, doc, icon, theaters } from './ui.js'
@@ -23,7 +24,7 @@ const escape = (s) =>
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
 const label = (o) => o.label || roles[o.code][1]
-const position = (o) => [100 * (0.5 + o.x / 164), 100 * (0.5 + o.z / 110)]
+const position = (o) => [100 * (0.5 + o.x / mapWidth), 100 * (0.5 + o.z / mapDepth)]
 const at = (o) => {
   const [x, y] = position(o)
   return 'left:' + x + '%;top:' + y + '%'
@@ -86,7 +87,7 @@ function diagram(s) {
    </div>`
 }
 
-function taskChain(o, mode, assigned) {
+function taskChain(o, mode, assigned, watch) {
   const phase = o.online ? 5 : Math.min(5, Math.max(0, o.stage || 0))
   const steps = stages
     .map((name, i) => {
@@ -106,10 +107,10 @@ function taskChain(o, mode, assigned) {
   return `<div class="nd-heading"><strong>${icon(roles[o.code][0], 18)} ${o.code}　${o.name}</strong><b class="${tone(o)}">${escape(nodeStatus(o))}</b></div>
  <p>${roles[o.code][2]}</p>
  ${consequence ? '<p class="nd-consequence"><b>计划' + modes[mode] + '</b>' + consequence + '</p>' : '<ol class="nd-stages" aria-label="接管步骤">' + steps + '</ol>'}
- <div class="nd-why">${o.worker ? '<b>' + escape(o.worker) + '</b>' : ''}${escape(o.reason || (o.online ? '节点在线，支援周边分队。' : '等待分队进入节点。'))}</div>`
+ <div class="nd-why">${o.worker ? '<b>' + escape(o.worker) + '</b>' : ''}${escape(mode === 'block' && watch ? watch.status + ' · 强度 ' + Math.round(watch.value * 100) + '% · ' + watch.reason : o.reason || (o.online ? '节点在线，支援周边分队。' : '等待分队进入节点。'))}</div>`
 }
 
-function policySummary(p) {
+export function policySummary(p) {
   const targets = [...p.sequence].filter((k) => p.modes[k] === 'take')
   const block = [...p.sequence].filter((k) => p.modes[k] === 'block')
   if (!targets.length) return ['至少保留一处夺取目标', false]
@@ -211,6 +212,7 @@ export function openNodes(app, s, policy, onConfirm) {
       find(focused),
       draft.modes[focused],
       draft.reserve === focused ? '预备队' : assigned,
+      s.staff[0][focused],
     )
     $('#nd-doctrine-note').textContent =
       doc[draft.doctrine][1] + (budgeted ? (cost ? ' 当前整备点不足。' : ' 更换消耗 1 整备点。') : '')

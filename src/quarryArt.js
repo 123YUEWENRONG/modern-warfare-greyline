@@ -12,11 +12,11 @@ const iron = 0x3b4143,
 
 export function pitFloor(p, map, R) {
   const { c, rect, stain, line, patch } = p
-  rect(0, 0, 210, 210, '#9a7257')
+  rect(0, 0, 318, 318, '#9a7257')
   // Worn drill cuts, chalky veins and granular fines, darker near the rim.
   for (let j = 0; j < 1250; j++) {
-    const x = R(-105, 105),
-      z = R(-105, 105)
+    const x = R(-159, 159),
+      z = R(-159, 159)
     stain(
       x,
       z,
@@ -92,7 +92,7 @@ export function pitFloor(p, map, R) {
       c.stroke()
     }
     for (const side of [-1, 1])
-      for (let j = -2; j <= 2; j++)
+      for (let j = -4; j <= 4; j++)
         line(x + j * 0.5, z + side * 2, x + j * 0.5 + 0.48, z + side * 2.62, 0.19, '#f4d37eab')
   }
 }
@@ -314,11 +314,11 @@ export function quarryFeature(g, o, R, low) {
 export function rim(g, R, low) {
   // The highwalls beyond the playable edge step upward to a distant skyline.
   for (const side of [-1, 1]) {
-    for (let j = -4; j <= 4; j++) {
-      sandstone(g, { x: j * 21, z: (68 + R(-3, 3)) * side, w: 21.5, d: 17, h: R(3.6, 9.2) }, R, low)
+    for (let j = -7; j <= 7; j++) {
+      sandstone(g, { x: j * 21, z: (104 + R(-3, 3)) * side, w: 21.5, d: 17, h: R(3.6, 9.2) }, R, low)
     }
-    for (let j = -2; j <= 2; j++) {
-      sandstone(g, { x: 94 * side, z: j * 24, w: 15, d: 24.4, h: R(3.4, 7.4) }, R, low)
+    for (let j = -4; j <= 4; j++) {
+      sandstone(g, { x: 147 * side, z: j * 24, w: 15, d: 24.4, h: R(3.4, 7.4) }, R, low)
     }
   }
 }

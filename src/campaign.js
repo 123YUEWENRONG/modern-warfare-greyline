@@ -8,7 +8,15 @@ export function fresh(seed = 337) {
     stage: 0,
     theater: 'village',
     scale: 'standard',
+    redKit: 'standard',
+    blueKit: 'standard',
+    redForce: 'field',
+    blueForce: 'ridge',
     sequence: 'ABC',
+    difficulty: 'training',
+    budget: 'normal',
+    mission: 'normal',
+    assist: false,
     seed,
     baseSeed: seed,
     doctrine: 'maneuver',
@@ -120,7 +128,7 @@ export function after(c, s, debug) {
   copy.hqHealth = cap((hq?.hp || 0) / 100, 0.25)
   copy.strength = cap(
     c.strength -
-      (stats.killed + stats.wounded - 0.5 * stats.evacuated) / (c.scale === 'large' ? 52 : 28) +
+      (stats.killed + stats.wounded - 0.5 * stats.evacuated) / (c.scale === 'large' ? 61 : 37) +
       0.045,
     0.5,
   )
@@ -129,7 +137,15 @@ export function after(c, s, debug) {
   copy.experience = cap(c.experience + (s.result.win ? 0.18 : 0.09))
   copy.morale = cap(s.command[0].morale * 0.75 + 0.18, 0.52, 0.97)
   copy.points = Math.min(8, c.points + (s.result.win ? 4 : 3))
-  copy.history.push({ ...stats, win: s.result.win, t: s.t, debug, stage: s.stage, theater: c.theater })
+  copy.history.push({
+    ...stats,
+    win: s.result.win,
+    partial: !!s.result.partial,
+    t: s.t,
+    debug,
+    stage: s.stage,
+    theater: c.theater,
+  })
   delete copy.deployment
   delete copy.policy
   copy.stage = 0

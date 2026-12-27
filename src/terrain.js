@@ -1,7 +1,7 @@
 import * as T from 'three'
 import { pitFloor, quarryFeature, rim } from './quarryArt.js'
 import { industrial, apron, structure, wharf, buildChannel, apronGeometry } from './harbor.js'
-const extent = 210
+const extent = 318
 const { sin, cos, atan2, PI, hypot, floor, abs, min, max, sqrt } = Math,
   tau = PI * 2
 function stream(seed) {
@@ -70,7 +70,7 @@ function octave(ctx, amps, start = 4, edge = false) {
   ctx.putImageData(p, 0, 0)
 }
 function paintMap(map, low) {
-  const N = low ? 1536 : 2048,
+  const N = low ? 1792 : 3072,
     S = N / extent,
     R = stream(153 + map.stage),
     c = surface(N)
@@ -115,10 +115,10 @@ function paintMap(map, low) {
   if (pit) pitFloor({ c, rect, line, patch, stain }, map, R)
   else {
     rect(0, 0, extent, extent, '#807a59')
-    for (let i = 0; i < 1700; i++)
+    for (let i = 0; i < 3200; i++)
       stain(
-        R(-105, 105),
-        R(-105, 105),
+        R(-159, 159),
+        R(-159, 159),
         R(1, 13),
         R(1, 7),
         ['#394941b0', '#8e754db0', '#958866cf', '#3e4c3bcc', '#b19d7bae'][i % 5],
@@ -163,25 +163,29 @@ function paintMap(map, low) {
       c.save()
       c.translate(road.x, road.z)
       if (a) c.rotate(PI * 0.5)
+      const len = Math.max(road.d, road.w)
+      c.beginPath()
+      c.rect(-len / 2, -10, len, 20)
+      c.clip()
       const r = min(road.w, road.d) / 2
       rect(0, 0, extent, 2 * r + 1.5, '#96836f')
       for (let j = 0; j < 650; j++)
-        patch(R(-105, 105), (r + 0.7) * ((j % 2) * 2 - 1), R(0.1, 1.2), R(0.12, 0.8), '#93836dc4')
+        patch(R(-159, 159), (r + 0.7) * ((j % 2) * 2 - 1), R(0.1, 1.2), R(0.12, 0.8), '#93836dc4')
       rect(0, 0, extent, r * 2, '#5c605b')
       for (let side of [-1, 1]) {
-        line(-105, side * (r - 0.08), 105, side * (r - 0.08), 0.16, '#323836b8')
-        if (!a) line(-105, side * (r - 0.38), 105, side * (r - 0.38), 0.105, '#ceceaf9a')
-        for (let j = 0; j < 380; j++) patch(R(-105, 105), side * r, R(0.2, 1.5), R(0.1, 0.57), '#8c7d6aab')
+        line(-159, side * (r - 0.08), 159, side * (r - 0.08), 0.16, '#323836b8')
+        if (!a) line(-159, side * (r - 0.38), 159, side * (r - 0.38), 0.105, '#ceceaf9a')
+        for (let j = 0; j < 380; j++) patch(R(-159, 159), side * r, R(0.2, 1.5), R(0.1, 0.57), '#8c7d6aab')
       }
-      if (!a) for (let i = -100; i < 102; i += 5) if (abs(i) > 3) rect(i, 0, 2.5, 0.13, '#e7d9aeaa')
+      if (!a) for (let i = -145; i < 145; i += 5) if (abs(i) > 3) rect(i, 0, 2.5, 0.13, '#e7d9aeaa')
       for (let j = 0; j < 1000; j++) {
-        const x = R(-105, 105),
+        const x = R(-159, 159),
           z = R(-r, r)
         if (j % 3 === 0) rect(x, z, R(0.1, 3.1), R(0.2, 1), '#43484860')
         else patch(x, z, R(0.12, 2), R(0.07, 0.65), j % 2 ? '#75837739' : '#4645445e')
       }
       for (let j = 0; j < 150; j++) {
-        let x = R(-82, 82),
+        let x = R(-132, 132),
           z = R(-r, r),
           dx = R(-0.34, 0.34),
           dy = R(-0.22, 0.22)
@@ -236,10 +240,10 @@ function paintMap(map, low) {
       tracks(41 * s, -1.9, 42 * s, 20, true)
     }
   for (let i = 0; i < 2200; i++)
-    stain(R(-84, 84), R(-55, 55), R(0.25, 2), R(0.24, 0.81), i % 2 ? '#4a493b73' : '#89775666', R(0, 3))
-  for (let i = 0; i < 17000; i++) {
-    let x = R(-82, 82),
-      z = R(-55, 55),
+    stain(R(-131, 131), R(-88, 88), R(0.25, 2), R(0.24, 0.81), i % 2 ? '#4a493b73' : '#89775666', R(0, 3))
+  for (let i = 0; i < 32000; i++) {
+    let x = R(-132, 132),
+      z = R(-88, 88),
       s = R(0.05, 0.28)
     rect(x, z, s, 0.65 * s, i % 2 ? '#c1a48470' : '#41362c81')
   }
@@ -327,7 +331,11 @@ class Batch {
   box(x, y, z, w, h, d, col, a = 0) {
     let cs = cos(a),
       ss = sin(a)
-    let pt = (i, k, t) => [x + 0.5 * (i * w * cs - k * d * ss), y + t * h, z + 0.5 * (i * w * ss + k * d * cs)]
+    let pt = (i, k, t) => [
+      x + 0.5 * (i * w * cs - k * d * ss),
+      y + t * h,
+      z + 0.5 * (i * w * ss + k * d * cs),
+    ]
     let b = [pt(-1, -1, 0), pt(1, -1, 0), pt(1, 1, 0), pt(-1, 1, 0)]
     let t = [pt(-1, -1, 1), pt(1, -1, 1), pt(1, 1, 1), pt(-1, 1, 1)]
     for (let i = 0; i < 4; i++) {
@@ -501,7 +509,8 @@ function farmhouse(g, o, R, low) {
         box(mid, base + (head - base) * 0.66, -0.08, hole, 0.058, 0.09, wood)
         if (R() < 0.55) box(mid, base, -0.23, hole, head - base, 0.03, 0x29383b)
         if (R() < 0.27)
-          for (let i = 0; i < 2; i++) box(mid, base + 0.16 + i * 0.27, 0.04, hole + 0.2, 0.18, 0.055, 0x655343)
+          for (let i = 0; i < 2; i++)
+            box(mid, base + 0.16 + i * 0.27, 0.04, hole + 0.2, 0.18, 0.055, 0x655343)
       } else if (door && store && top > head) {
         for (let k = 0; k < 12; k++)
           box(mid, 0.3 + k * 0.25, -0.05, hole, 0.236, 0.077, k % 3 === 0 ? 0x5b6968 : 0x5c6361)
@@ -660,7 +669,13 @@ function cottageLOD(g, o, R) {
       if (j === breach && s === 1) continue
       let x1 = x + (w + 0.5) * (j / n - 0.5),
         x2 = x1 + (w + 0.5) / n
-      g.face([x1, h, a], [x2, h, a], [x2, h + 1.83, z], [x1, h + 1.83, z], light(c, j % 2 === 0 ? 1.12 : 0.91))
+      g.face(
+        [x1, h, a],
+        [x2, h, a],
+        [x2, h + 1.83, z],
+        [x1, h + 1.83, z],
+        light(c, j % 2 === 0 ? 1.12 : 0.91),
+      )
     }
     for (const k of [-1, 1]) {
       g.box(x + k * w * 0.29, 1, z + s * (d * 0.5 + 0.025), 1.29, 1.38, 0.1, 0x2a3030)
@@ -820,6 +835,15 @@ function landscaping(g, cards, map, paint, R, low) {
     }
   }
   for (let s of [-1, 1]) {
+    for (let j = 0; j < (low ? 14 : 30); j++) {
+      const tx = s * R(89, 130),
+        tz = R(-88, 88)
+      if (
+        !map.obstacles.some((o) => abs(o.x - tx) < o.w / 2 + 2 && abs(o.z - tz) < o.d / 2 + 2) &&
+        !map.roads.some((o) => abs(o.x - tx) < o.w / 2 + 2 && abs(o.z - tz) < o.d / 2 + 2)
+      )
+        tree(tx, tz, R(2.8, 6.8), R() < 0.4)
+    }
     if (pit) {
       // Windbreaks remain only around the old workshops, away from the active cuts.
       for (let i = 0; i < 8; i++) tree(s * R(54, 61), R(-22, 26), R(2.7, 4.7), R() < 0.7)
@@ -864,8 +888,8 @@ function landscaping(g, cards, map, paint, R, low) {
     for (let i = 0; i < (low ? 9 : 17); i++) tree(R(79, 94) * s, R(-54, 54), R(5, 9), R() < 0.11, true)
   }
   for (let i = 0; i < (pit ? 72 : 230); i++) {
-    let x = R(-85, 85),
-      z = R(-55, 55)
+    let x = R(-130, 130),
+      z = R(-88, 88)
     if (
       abs(z) < 4.2 ||
       (pit && onHaulRoad(x, z)) ||
@@ -876,11 +900,12 @@ function landscaping(g, cards, map, paint, R, low) {
       continue
     let h = R(0.42, 1.4)
     stain(x + 0.19, z + 0.13, h, h * 0.86, '#141f1db0')
-    for (let j = 0; j < 4; j++) spray(x, 0, z, h * 1.56, h, j * 1.61, light(0x6d733e, R(0.67, 1.25)), h * 0.49)
+    for (let j = 0; j < 4; j++)
+      spray(x, 0, z, h * 1.56, h, j * 1.61, light(0x6d733e, R(0.67, 1.25)), h * 0.49)
   }
   for (let i = 0; i < (low ? 810 : 2430); i++) {
-    let x = R(-84, 84),
-      z = R(-53, 53)
+    let x = R(-131, 131),
+      z = R(-87, 87)
     if (river && (abs(x) < 59 || abs(abs(z) - 27) < 4.6)) continue
     if (i < 550) z = (i % 2 ? 1 : -1) * R(3.75, 5.6)
     if (pit && (i % 3 || onHaulRoad(x, z))) continue
@@ -956,7 +981,8 @@ function roadFurniture(g, paint, R) {
     for (let d of [-1, 1]) {
       g.box(x, 1.861, z + 0.034 * d, 1.89, 0.405, 0.02, 0x284859)
       g.box(x, 2.04, z + 0.046 * d, 1.31, 0.052, 0.02, 0xdbdbcd)
-      for (let v = 0; v < 7; v++) g.box(x - 0.56 + v * 0.18, 1.962, z + 0.046 * d, 0.12, 0.048, 0.02, 0xdbdbcd)
+      for (let v = 0; v < 7; v++)
+        g.box(x - 0.56 + v * 0.18, 1.962, z + 0.046 * d, 0.12, 0.048, 0.02, 0xdbdbcd)
     }
   }
 }

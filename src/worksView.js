@@ -49,7 +49,20 @@ export function buildWorks(scene, quality = 0) {
       const m = new T.Group()
       let seed = w.id * 101 + k * 231
       const variation = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296 - 0.5
-      if (w.kind === 'wall') {
+      if (w.kind === 'tunnel') {
+        if (k === 0 || k === count - 1) {
+          const end = k ? length : 0
+          b(end, 0.05, 0, 2.8, 0.12, 2.3, 0x201d18)
+          for (const side of [-1, 1]) {
+            b(end, 0.34, 1.17 * side, 3, 0.68, 0.21, 0x756248)
+            b(end, 0.91, 1.02 * side, 0.24, 1.82, 0.24, 0x674f38)
+            b(end, 0.85, 1.02 * side, 0.25, 0.2, 0.25, 0xffbd43)
+          }
+          for (let i = 0; i < 5; i++) b(end + (i - 2) * 0.44, 0.13, 0, 0.105, 0.06, 1.84, 0x9c8158)
+          b(end, 1.84, 0, 0.35, 0.24, 2.76, 0x816a53)
+          b(end, 1.73, 0, 0.38, 0.15, 0.43, 0xffd573)
+        }
+      } else if (w.kind === 'wall') {
         const n = Math.max(2, Math.round(width / 0.62)),
           step = width / n
         for (let j = 0; j < 4; j++)
@@ -100,6 +113,37 @@ export function buildWorks(scene, quality = 0) {
               variation() * 0.42,
               variation() * 0.25,
             ])
+        }
+      } else if (w.kind === 'wire') {
+        // A helical strand across weathered posts. Each bay is rendered
+        // independently so a single glimpse cannot reveal the whole line.
+        for (const end of k ? [1] : [-1, 1]) {
+          const px = x + end * width * 0.5
+          b(px, 0.51, 0, 0.09, 1.02, 0.09, 0x564430, 0.08 * variation())
+          b(px, 0.9, 0, 0.102, 0.102, 0.102, 0xefcc88)
+        }
+        for (const h of [0.24, 0.78]) b(x, h, 0, width, 0.035, 0.035, 0x5e625e)
+        const turns = Math.max(2, Math.round(width / 0.6))
+        const n = turns * (quality ? 10 : 7)
+        const step = width / n,
+          angle = (2 * Math.PI * turns) / n
+        const radius = 0.46
+        const chord = 2 * radius * Math.sin(angle / 2)
+        for (let j = 0; j < n; j++) {
+          const a = (j + 0.5) * angle
+          // Rotate the local X axis along the next chord of the helix.
+          b(
+            x - width / 2 + (j + 0.5) * step,
+            0.5 + radius * Math.cos(a) * Math.cos(angle / 2),
+            radius * Math.sin(a) * Math.cos(angle / 2),
+            Math.hypot(step, chord) + 0.02,
+            0.041,
+            0.041,
+            j % 2 ? 0x646866 : 0xaba997,
+            a + Math.PI / 2,
+            0,
+            Math.atan2(chord, step),
+          )
         }
       } else if (w.kind === 'barrier') {
         // Riveted, weathered steel crosses, with independent flange profiles.
@@ -159,7 +203,12 @@ export function buildWorks(scene, quality = 0) {
       bays.push({
         m,
         pegs,
-        p: { x: w.x + (dx * (k + 0.5)) / count, z: w.z + (dz * (k + 0.5)) / count },
+        p:
+          w.kind === 'tunnel'
+            ? k
+              ? { x: w.tx, z: w.tz }
+              : w
+            : { x: w.x + (dx * (k + 0.5)) / count, z: w.z + (dz * (k + 0.5)) / count },
         fraction: (k + 0.5) / count,
       })
     }
@@ -186,7 +235,12 @@ export function buildWorks(scene, quality = 0) {
         if (w.side && w.progress === 0) continue
         const bays = sites.get(w.id)?.bays || create(w)
         for (const part of bays) {
-          const built = part.fraction <= w.progress
+          const built =
+            w.kind === 'tunnel'
+              ? part === bays[0]
+                ? w.progress > 0
+                : w.progress === 1
+              : part.fraction <= w.progress
           part.m.visible = built && (!w.side || visible(part.p))
           part.pegs.visible = !built && !w.side
         }

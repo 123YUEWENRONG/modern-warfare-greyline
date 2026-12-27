@@ -1,3 +1,5 @@
+import { faction } from './formations.js'
+import { tapeColors } from './factions.js'
 // Original field equipment and articulated figures. Units are metres, local +Z is forward.
 import * as T from 'three'
 import { poseSquad } from './motion.js'
@@ -15,7 +17,7 @@ const dark = 0x202522,
   web = 0x544f3e,
   rubber = 0x242422,
   cloth = [0x788263, 0x776b51],
-  tape = [0x4cb6ff, 0xff583c],
+  tape = tapeColors,
   plate = [0x535b40, 0x5a503f],
   trim = [0x76775a, 0x81795d]
 function textiles() {
@@ -136,14 +138,16 @@ class Kit {
     return g
   }
 }
-function rig(part, s, role = 'rifle', lowDetail = false) {
+function rig(part, s, role = 'rifle', lowDetail = false, corp, trade, kit, lead) {
   let a = new Kit(),
-    body = cloth[s],
+    body = corp ? faction(corp).cloth : cloth[s],
     straps = trim[s],
     p = plate[s],
     patch = tape[s]
   a.tile = s + 1
-  if (part === 'body') {
+  if (part === 'antenna') {
+    a.b(0x343735, 0, 0.5, 0, 0.021, 1, 0.021)
+  } else if (part === 'body') {
     a.shape(
       body,
       0,
@@ -175,18 +179,61 @@ function rig(part, s, role = 'rifle', lowDetail = false) {
     a.b(straps, 0, 0.349, 0.165, 0.323, 0.015, 0.032)
     a.b(black, 0, 0.42, 0.166, 0.111, 0.057, 0.037)
     if (role !== 'patient') {
-      const l = role === 'medic' || role === 'engineer' || role === 'loot' ? 0.255 : 0.168
+      const tools = role === 'medic' || role === 'engineer' || role === 'loot'
+      const compact = kit === 'light' && !tools && !['mortar', 'at', 'fpv'].includes(role)
+      const l = tools ? 0.255 : compact ? 0.081 : 0.168
+      const packY = compact ? 0.237 : 0.302
+      const packH = compact ? 0.272 : 0.445
       a.tile = s + 1
-      a.b(body, 0, 0.302, -0.132 - l * 0.5, 0.352, 0.445, l)
+      a.b(body, 0, packY, -0.132 - l * 0.5, compact ? 0.29 : 0.352, packH, l)
       a.tile = 0
-      a.b(p, 0, 0.389, -0.122 - l, 0.315, 0.15, 0.11)
-      for (let i of [-1, 1]) a.b(web, i * 0.106, 0.3, -0.172 - l, 0.032, 0.43, 0.034)
+      a.b(p, 0, packY + 0.087, -0.122 - l, compact ? 0.27 : 0.315, compact ? 0.08 : 0.15, 0.11)
+      for (let i of [-1, 1]) {
+        a.b(web, i * 0.106, packY, -0.172 - l, 0.032, packH, 0.034)
+        if (!lowDetail) a.b(steel, i * 0.106, packY, -0.188 - l, 0.044, 0.03, 0.016)
+      }
+      if (kit === 'plate') {
+        // Broad detachable shoulder panels and ceramic plate carriers.
+        a.b(0x323934, 0, 0.384, 0.183, 0.33, 0.131, 0.053, -0.16)
+        for (const i of [-1, 1]) {
+          a.b(0x414841, i * 0.211, 0.431, -0.009, 0.139, 0.18, 0.236, 0, 0, i * 0.34)
+          a.b(0x252a28, i * 0.15, 0.528, -0.01, 0.106, 0.036, 0.302)
+        }
+        a.b(0xb6ad82, 0, 0.42, 0.216, 0.096, 0.02, 0.012)
+      }
+      if (kit === 'ammo') {
+        // A load frame remains even after the last ammunition brick leaves.
+        for (const i of [-1, 1]) a.b(dark, i * 0.166, 0.31, -l - 0.199, 0.04, 0.506, 0.047)
+        a.b(steel, 0, 0.556, -l - 0.198, 0.375, 0.026, 0.048)
+      }
+      if (trade === 'grenadier')
+        for (const i of [-1, 0, 1]) {
+          a.cy(0x43412e, i * 0.082, 0.219, 0.223, 0.037, 0.123)
+          a.cy(0xd6a346, i * 0.082, 0.286, 0.223, 0.033, 0.036)
+        }
+      if (trade === 'assault') {
+        for (const i of [-1, 1]) {
+          a.b(0x474636, i * 0.124, 0.065, 0.17, 0.092, 0.136, 0.082, 0.14)
+          a.b(steel, i * 0.124, 0.132, 0.17, 0.08, 0.03, 0.07)
+        }
+      }
+      if (role === 'mg' || role === 'sniper') {
+        // Folded shooting mat, two retention bands.
+        a.cy(role === 'mg' ? 0x646342 : 0x857859, 0, 0.536, -0.265, 0.079, 0.439, 0, 0, PI / 2)
+        for (const i of [-1, 1]) a.cy(web, i * 0.113, 0.536, -0.265, 0.081, 0.037, 0, 0, PI / 2)
+      }
       if (role === 'medic') {
         a.b(0xe3ddc2, 0, 0.273, -0.202 - l, 0.184, 0.184, 0.024)
         a.b(0xb53325, 0, 0.273, -0.217 - l, 0.046, 0.15, 0.018)
         a.b(0xb53325, 0, 0.273, -0.217 - l, 0.15, 0.046, 0.018)
       }
-      if (role === 'scout' || role === 'fpv' || role === 'mortar') {
+      if (trade === 'signaller' && lead) {
+        a.b(0x363d36, 0, 0.406, -0.176 - l, 0.319, 0.367, 0.133)
+        a.b(dark, 0, 0.53, -0.253 - l, 0.203, 0.088, 0.033)
+        a.b(0x8cbc9a, 0.037, 0.543, -0.274 - l, 0.094, 0.05, 0.015)
+        a.cy(steel, -0.118, 0.596, -0.172 - l, 0.035, 0.092)
+        a.cy(black, 0.078, 0.602, -0.172 - l, 0.026, 0.052)
+      } else if (role === 'scout' || role === 'fpv' || role === 'mortar') {
         a.b(dark, 0.156, 0.429, -0.264, 0.1, 0.179, 0.082)
         a.beam(black, 0.16, 0.5, -0.26, 0.177, 1.085, -0.34, 0.008)
       }
@@ -251,7 +298,38 @@ function rig(part, s, role = 'rifle', lowDetail = false) {
     a.tile = 0
     const strip = role.endsWith('Open')
     role = role.replace('Open', '')
-    const len = role === 'sniper' ? 0.495 : role === 'mg' ? 0.402 : 0.225
+    const len =
+      role === 'sniper'
+        ? 0.495
+        : role === 'mg'
+          ? 0.402
+          : trade === 'assault' || corp === 'coast'
+            ? 0.083
+            : corp === 'guard'
+              ? 0.34
+              : corp === 'ridge'
+                ? 0.255
+                : 0.225
+    if (trade === 'grenadier') {
+      a.cy(0x605b40, 0, -0.066, 0.25, 0.059, 0.38, PI / 2)
+      a.cy(black, 0, -0.066, 0.43, 0.061, 0.04, PI / 2)
+    }
+    if (trade === 'assault') {
+      a.b(0x8f7b59, 0, 0, 0.217, 0.079, 0.089, 0.21)
+      a.b(black, 0, 0.085, -0.032, 0.073, 0.069, 0.094)
+      a.b(0x5f8589, 0, 0.091, 0.018, 0.05, 0.044, 0.012)
+      a.cy(dark, 0, -0.07, 0.19, 0.026, 0.125, -0.09)
+    }
+    if (role === 'sniper' || role === 'mg') {
+      for (const i of [-1, 1]) a.beam(steel, i * 0.033, -0.018, 0.29, i * 0.039, -0.068, 0.578, 0.014)
+      if (role === 'sniper') {
+        a.cy(0x544a36, 0, 0.085, 0.083, 0.048, 0.09, PI / 2)
+        a.cy(0x4a5657, 0, 0.085, 0.131, 0.04, 0.01, PI / 2)
+        a.cy(dark, 0, 0, 0.82, 0.031, 0.188, PI / 2)
+      }
+    }
+    if (corp === 'guard') a.b(0x81573e, 0, 0.01, -0.298, 0.076, 0.104, 0.226)
+    if (corp === 'ridge') a.cy(dark, 0, 0.09, 0.03, 0.043, 0.203, PI / 2)
     a.b(dark, 0, 0.01, -0.16, 0.053, 0.091, 0.526)
     a.b(black, 0, 0, 0.205, 0.063, 0.076, 0.252)
     a.b(black, 0, -0.077, -0.094, 0.044, 0.126, 0.057, -0.21)
@@ -643,6 +721,16 @@ function accessory(part) {
   } else if (part === 'viewer') {
     for (let i of [-1, 1]) a.cy(dark, 0.058 * i, 0, 0, 0.049, 0.17, PI / 2)
     a.b(black, 0, 0, 0, 0.092, 0.069, 0.101)
+    for (let i of [-1, 1]) a.cy(0x56848a, 0.058 * i, 0, 0.087, 0.038, 0.009, PI / 2)
+  } else if (part === 'brick') {
+    a.b(0x6a5838, 0, 0, 0, 0.305, 0.149, 0.171)
+    a.b(0xb59962, 0, 0.071, 0, 0.315, 0.035, 0.177)
+    for (const i of [-1, 1]) a.b(0x34362e, i * 0.098, 0, 0, 0.039, 0.183, 0.181)
+    a.b(0xedc676, 0, 0, -0.091, 0.105, 0.064, 0.015)
+  } else if (part === 'plate') {
+    a.b(0x403c35, 0, 0, 0, 0.293, 0.285, 0.072)
+    for (const i of [-1, 1]) a.b(0x77765c, 0, i * 0.074, -0.038, 0.269, 0.041, 0.019)
+    a.b(0xb5b28c, 0, 0, -0.043, 0.107, 0.023, 0.012)
   } else if (part === 'radio') {
     a.b(dark, 0, 0, 0, 0.323, 0.042, 0.161)
     a.b(0x758f86, 0, 0.023, 0, 0.167, 0.015, 0.117)
@@ -778,14 +866,43 @@ export function buildModels(scene, quality = 1) {
       feet,
       bob: pairBob = 0,
     } = opt.motion || {}
+    const {
+      support: weightShift = 0,
+      shoulder = 0,
+      drive: push = 0,
+      brake = 0,
+      rest = 0,
+      look = 0,
+      settle = 0,
+      tuck = 0,
+      cradle = 0,
+      brace = 0,
+      glass = 0,
+      kneel = 0,
+      plant = 0,
+      holdHeight = 0.5,
+      fold = 0.5,
+      sharing = false,
+    } = opt.motion || {}
     const facing = Q(0, yaw)
     const at = (p) => p.clone().applyQuaternion(facing).add(pos)
     function part(name, p, q = Q(), roleKey = '', scale = ONE) {
       const sideDependent = ['body', 'head', 'upper', 'fore', 'thigh', 'calf'].includes(name)
-      const key = name + (sideDependent ? s : '') + roleKey
+      const key =
+        name +
+        (sideDependent
+          ? s + (opt.corp || '')
+          : name === 'rifle'
+            ? (opt.corp || '') + (opt.trade || '')
+            : '') +
+        roleKey +
+        (name === 'body' && opt.kit && opt.kit !== 'standard' ? opt.kit : '') +
+        (name === 'body' && opt.trade
+          ? opt.trade + (opt.trade === 'signaller' && opt.lead ? 'Lead' : '')
+          : '')
       draw(
         key,
-        () => rig(name, s, roleKey, quality === 0),
+        () => rig(name, s, roleKey, quality === 0, opt.corp, opt.trade, opt.kit, opt.lead),
         at(p),
         facing.clone().multiply(q),
         scale,
@@ -825,16 +942,19 @@ export function buildModels(scene, quality = 1) {
     const support = !!opt.lead && !grip && !working && !carry && !patient && walk < 0.12 && prone < 0.34
     const mortar = support && role === 'mortar' && (!shoot || opt.indirect)
     const drone = support && role === 'fpv' && (!shoot || opt.indirect)
-    const scout = support && role === 'scout' && !shoot && aim < 0.72
+    const optics = !patient && !heavy && !working && !shoot && !grip ? glass : 0
+    const scout = optics > 0.025
+    const exchange = motionId === 'handoff' && grip > 0
     const launcher = role === 'at' && opt.heavyShot && shoot && !carry
-    const operating = mortar || drone || scout || launcher
-    const crouch = clamp(Math.max(working ? 1 : 0, mortar ? 0.93 : 0, drag ? 0.71 : 0, low))
+    const operating = mortar || drone || launcher
+    const crouch = clamp(Math.max(working ? 1 : 0, mortar ? 0.93 : 0, drag ? 0.71 : 0, low, 0.97 * kneel))
     const fall = opt.fall ?? 1
     const down = patient ? fall : prone
     const stridePhase = TAU * mix(step, crawlPhase, prone)
     const shift = sin(stridePhase) * walk
     const sway =
-      ((0.034 + 0.014 * weight) * shift +
+      ((0.035 + 0.012 * weight) * weightShift +
+        0.027 * rest +
         (0.009 + 0.018 * (1 - walk)) * sin(1.83 * time) +
         0.082 * peek +
         0.093 * lean) *
@@ -845,7 +965,8 @@ export function buildModels(scene, quality = 1) {
       0.062 * run -
       0.038 * weight -
       0.07 * duck +
-      pairBob
+      pairBob -
+      (heavy ? 0 : 0.048 * brake + 0.009 * clamp(settle, -3, 3))
     let hips = V(
       sway,
       mix(
@@ -861,6 +982,13 @@ export function buildModels(scene, quality = 1) {
       prone,
     )
     pitch += (0.076 * run + 0.053 * weight + 0.174 * duck - 0.054 * recoil + 0.029 * shift) * (1 - down)
+    const freeBody = patient || heavy || working ? 0 : 1 - down
+    pitch += freeBody * (0.106 * push + 0.068 * run + 0.034 * brake + 0.018 * settle)
+    hips.z += freeBody * (0.036 * push - 0.052 * brake)
+    const anchor = freeBody * (1 - grip)
+    pitch += anchor * (0.151 * tuck - 0.121 * kneel + 0.076 * brace - 0.09 * optics) + 0.24 * plant
+    hips.z += anchor * (0.06 * brace - 0.055 * tuck) + 0.075 * plant
+    hips.y -= anchor * (0.043 * kneel + 0.02 * tuck) + 0.064 * plant
     if (striking) {
       hips.z += 0.16 * thrust - 0.063 * load
       hips.x += 0.054 * thrust
@@ -870,6 +998,11 @@ export function buildModels(scene, quality = 1) {
     // the planted boots while the head and weapon clear the side of cover.
     let bend = -0.34 * peek - lean + 0.046 * shift + 0.021 * sin(1.57 * time) * (1 - aim)
     let tilt = twist + (1 - 0.71 * aim) * (0.128 * shift + 0.029 * sin(time * 1.22))
+    tilt += freeBody * (1 - aim) * (0.151 * shoulder + 0.086 * look)
+    bend += freeBody * (0.058 * weightShift + 0.043 * rest)
+    tilt += anchor * (0.136 * cradle + 0.264 * tuck - 0.082 * brace) - 0.14 * plant
+    bend += anchor * (-0.13 * tuck + 0.1 * kneel + 0.047 * brace)
+    if (exchange) tilt += grip * (sharing ? 0.63 * (1 - clamp(progress * 2)) : -0.28 * progress)
     if (smoke) tilt += grip * 0.58 * (throwPhase * 2 - 1)
     if (striking) {
       tilt += 0.49 * load - 0.63 * thrust
@@ -915,11 +1048,12 @@ export function buildModels(scene, quality = 1) {
         ),
       )
     if (drone) neck.multiply(Q(0.307))
+    if (anchor) neck.multiply(Q(tuck * 0.25 - brace * 0.056, -0.17 * tuck, -0.09 * kneel))
     if (striking) neck.multiply(Q(0.03, -0.78 * tilt))
     if (firingGrip || working) neck.multiply(Q(working ? 0.45 : grip * 0.57))
     part(
       'head',
-      local(0.045 * aim, 0.65 - 0.038 * aim - 0.021 * duck, 0.024 + 0.045 * aim + 0.016 * recoil),
+      local(0.063 * aim, 0.65 - 0.052 * aim - 0.021 * duck, 0.024 + 0.059 * aim + 0.016 * recoil),
       neck,
     )
     if (!patient || dead || patient === 'floor')
@@ -929,7 +1063,7 @@ export function buildModels(scene, quality = 1) {
       const leg = patient
         ? local(0.109 * sign, -0.026, 0)
         : V(0.109 * sign, -0.026, 0)
-            .applyQuaternion(Q(pitch * 0.22, -0.175 * shift, 0))
+            .applyQuaternion(Q(pitch * 0.22, -0.14 * shift - 0.12 * shoulder, 0))
             .add(hips)
       const contact = feet?.[sign > 0 ? 1 : 0]
       const cycle = (stridePhase / TAU + (sign < 0 ? 0.5 : 0)) % 1
@@ -941,6 +1075,10 @@ export function buildModels(scene, quality = 1) {
         mix(sign * (0.135 + 0.265 * crouch), stride * (heavy ? 0.261 : 0.345), walk),
       )
       if (contact) foot.set(contact.side, 0.083 + contact.lift, contact.front)
+      // One shin laid back and one heel planted, not a symmetrical squat.
+      const backKnee = sign > 0 ? 0 : kneel * anchor
+      if (kneel > 0.01)
+        foot.lerp(V(sign * 0.192, sign > 0 ? 0.083 : 0.127, sign > 0 ? 0.372 : -0.557), kneel * anchor)
       if (prone > 0)
         foot.lerp(
           V(
@@ -976,6 +1114,7 @@ export function buildModels(scene, quality = 1) {
               ),
         0.428,
       )
+      if (backKnee > 0.01) knee.lerp(V(-0.203, 0.097, -0.129), backKnee)
       link('thigh', leg, knee)
       link('calf', knee, foot)
       if (patient && sign === 1 && !dead) {
@@ -991,41 +1130,98 @@ export function buildModels(scene, quality = 1) {
       part(
         'boot',
         foot,
-        Q(patient ? -0.978 * fall : prone * 1.26 + (contact?.pitch || 0), sign * 0.082 + (contact?.turn || 0)),
+        Q(
+          patient ? -0.978 * fall : prone * 1.26 + (contact?.pitch || 0) + backKnee * 0.91,
+          sign * 0.082 + (contact?.turn || 0),
+        ),
       )
     }
     const free = patient || heavy || working || operating
-    const viewer = local(0, 0.65 - 0.036 * aim, 0.024).add(V(0, 0, 0.223).applyQuaternion(neck)),
+    const viewer = local(0.063 * aim, 0.65 - 0.052 * aim, 0.024 + 0.059 * aim).add(
+        V(0, 0, 0.247).applyQuaternion(neck),
+      ),
       controller = local(0, 0.232, 0.414)
+    if (scout) viewer.lerp(local(0, 0.342, 0.302), 1 - optics)
     const tube = local(0.209, 0.549, 0.122)
     if (mortar) draw('mortar', () => accessory('mortar'), at(V(0, 0, 0.561)), facing)
     if (launcher) draw('launcher', () => accessory('launcher'), at(tube), facing)
+    const base =
+      ['medic', 'engineer', 'loot'].includes(role) || extra ? 0.255 : opt.kit === 'light' ? 0.081 : 0.168
+    if (opt.trade === 'signaller' && opt.lead && !patient) {
+      const sway = 0.074 * shoulder + 0.025 * sin(6.4 * time)
+      link(
+        'antenna',
+        local(-0.118, 0.624, -base - 0.172),
+        local(-0.158 + sway, 1.311, -base - 0.273 - 0.075 * run),
+      )
+    }
+    const packed = (name, p) => draw(name, () => accessory(name), at(p), facing.clone().multiply(body))
+    if (opt.kit === 'plate' && opt.plate && !patient) packed('plate', local(0, 0.292, -base - 0.239))
+    if (opt.kit === 'ammo' && !patient) {
+      const retained = Math.max(0, opt.bricks - +(exchange && sharing && progress > 0.08))
+      for (let j = 0; j < retained; j++) packed('brick', local(0, 0.189 + j * 0.203, -base - 0.299))
+    }
     if (drone) draw('radio', () => accessory('radio'), at(controller), facing.clone().multiply(Q(-0.31)))
     if (scout) draw('viewer', () => accessory('viewer'), at(viewer), facing.clone().multiply(neck))
     // Rifle stock follows the shoulder. Each wrist IK target follows the weapon,
     // including during recoil, scanning and alternating prone elbow strokes.
-    const weapon = free
-      ? local(0.259, 0.247, -0.102)
-      : local(0.123, 0.428 + 0.054 * aim, 0.026).add(
-          V(
-            0.036 * (1 - aim) * shift,
-            mix(-0.036 - 0.151 * walk - 0.052 * crouch, 0.022, aim) -
-              0.021 * run -
-              0.048 * duck +
-              0.014 * shift +
-              0.01 * sin(time * 3.2),
-            0.41 - 0.066 * recoil - 0.051 * walk + 0.053 * prone,
-          ).applyQuaternion(Q(0, tilt, bend)),
-        )
-    const gunrot = free
+    // Carry is anchored near the receiver. For aimed fire pivot around the
+    // buttplate instead, letting barrel climb spring back about the shoulder.
+    const loose = (1 - aim) * (1 - prone)
+    const across = Math.max(cradle * (0.69 + 0.31 * fold), tuck) * (1 - prone) * (1 - recoil)
+    const elevated = (holdHeight - 0.5) * (role === 'mg' ? 0.52 : 1.1)
+    const slung = free || exchange
+    const resting = 0.23 + 0.27 * walk - 0.22 * elevated + 0.055 * shift
+    const fire = clamp(Math.max(aim * (1 - tuck) + brace * 0.23, recoil))
+    const gunrot = slung
       ? body.clone().multiply(Q(1.103, 0, -0.125))
-      : Q(0, tilt - 0.07 + 0.099 * shift * (1 - aim), -0.097 + 0.55 * bend - 0.034 * shift).multiply(
+      : Q(
+          0,
+          tilt - 0.07 + 0.081 * shift * loose - across * (0.92 + 0.24 * fold + 0.23 * tuck),
+          -0.082 + 0.53 * bend - 0.036 * shift - across * 0.31 + 0.28 * tuck,
+        ).multiply(
           Q(
-            mix(mix(0.217 + 0.276 * walk + 0.056 * shift, 0.021, prone), -0.011, aim) -
-              0.113 * recoil +
-              0.027 * duck,
+            mix(
+              mix(mix(resting, -0.077 - 0.88 * elevated - 0.32 * tuck, across), 0.03, prone),
+              -0.014,
+              fire,
+            ) -
+              0.105 * recoil +
+              0.037 * duck +
+              0.014 * sin(3.8 * time) * loose,
           ),
         )
+    const weapon = slung
+      ? local(0.259, 0.247, -0.102)
+      : local(0.135, 0.477, 0.044)
+          .add(
+            V(
+              (0.055 * weightShift + 0.039 * shoulder) * loose,
+              mix(-0.103 - 0.086 * walk - 0.023 * crouch + 0.121 * elevated, 0.013, fire) -
+                0.035 * run -
+                loose * (0.037 * shoulder + 0.043 * brake) -
+                0.033 * duck +
+                0.012 * shift +
+                0.008 * sin(time * 3.2),
+              -0.045 * walk + 0.04 * prone,
+            ).applyQuaternion(Q(0, tilt, bend)),
+          )
+          .addScaledVector(FORWARD.clone().applyQuaternion(gunrot), 0.386 - 0.035 * recoil)
+    if (!slung && across > 0.002) {
+      // Sweep the muzzle to the outside, ahead of chest pouches.
+      weapon.lerp(
+        local(
+          0.015,
+          0.319 + elevated * 0.095 + 0.039 * shoulder + 0.073 * tuck,
+          0.318 - 0.025 * tuck + 0.022 * weightShift,
+        ),
+        across,
+      )
+    }
+    if (scout) {
+      weapon.lerp(local(0.259, 0.247, -0.102), optics)
+      gunrot.slerp(body.clone().multiply(Q(1.103, 0, -0.125)), optics)
+    }
     // Bring the weapon into a work cradle. Keep the off-hand target and
     // detachable equipment in the same grip space throughout the movement.
     if (striking) {
@@ -1038,8 +1234,11 @@ export function buildModels(scene, quality = 1) {
         mix(0.334 - 0.071 * cock, 0.548, drive),
       )
       weapon.lerp(centre.add(hips), grip)
-      gunrot.slerp(Q(-0.26 + 0.16 * drive, mix(-0.72 - 0.61 * cock, -2.56, drive), -0.41 + 0.59 * drive), grip)
-    } else if (grip) {
+      gunrot.slerp(
+        Q(-0.26 + 0.16 * drive, mix(-0.72 - 0.61 * cock, -2.56, drive), -0.41 + 0.59 * drive),
+        grip,
+      )
+    } else if (grip && !exchange) {
       weapon.lerp(local(0.072, 0.322, 0.347), grip)
       gunrot.slerp(Q(motionId === 'barrel' ? 0.146 : -0.2, -0.63, -0.666), grip)
     }
@@ -1055,18 +1254,30 @@ export function buildModels(scene, quality = 1) {
       spade = new T.Quaternion().setFromUnitVectors(UP, top.sub(blade).normalize())
       held('spade', blade, spade)
     }
+    const share = exchange && clamp((progress - 0.12) * 2.1)
+    const reachOut = sharing ? share : 1 - clamp((progress - 0.76) * 4.1)
+    const pass = exchange
+      ? V(sharing ? 0.213 * (1 - share) : 0, hips.y + 0.207 + 0.066 * reachOut, 0.292 + 0.34 * reachOut)
+      : null
+    if (exchange && opt.partner != null) {
+      // Solve the hand sockets first. The transfer mesh is drawn after
+      // both actors so that a hidden partner never reveals his location.
+      parcels.set(opt.id, { partner: opt.partner, p: at(pass), progress, sharing, facing })
+    }
     const socket = (x, y, z) => V(x, y, z).applyQuaternion(gunrot).add(weapon)
     for (let sign of [-1, 1]) {
       const shoulder = local(sign * 0.204, 0.438, 0.028)
-      let hand = V(0, -0.036, sign === 1 ? -0.111 : 0.194)
-        .applyQuaternion(gunrot)
-        .add(weapon)
+      // Shift support hand toward the receiver when pressing cheek to stock.
+      const gripZ = sign === 1 ? -0.111 : 0.194 - (striking ? 0 : 0.064 * fire)
+      let hand = V(0, -0.036, gripZ).applyQuaternion(gunrot).add(weapon)
       if (mortar) hand = V(0.114 * sign, 0.841 + 0.105 * sin(3 * time + sign), 0.81)
       if (launcher) hand = tube.clone().add(V(sign === 1 ? 0 : -0.041, -0.089, sign === 1 ? 0.178 : 0.374))
       if (drone) hand = controller.clone().add(V(0.15 * sign, 0, -0.033))
-      if (scout) hand = viewer.clone().add(V(sign * 0.092, -0.033, 0.006))
+      if (scout) hand.lerp(viewer.clone().add(V(sign * 0.087, -0.037, 0.006).applyQuaternion(neck)), optics)
+      if (exchange) hand = pass.clone().add(V(0.167 * sign, -0.026, 0))
       if (!free && prone > 0)
         hand.lerp(V(0.23 * sign, 0.145, 0.647 - 0.18 * sign * shift), prone * walk * (sign < 0 ? 1 : 0.24))
+      if (sign < 0 && !free && plant > 0.002) hand.lerp(V(-0.212, 0.064, 0.542), plant)
       if (digging) {
         hand = V(0, sign === 1 ? 0.76 : 0.415, 0)
           .applyQuaternion(spade)
@@ -1125,12 +1336,16 @@ export function buildModels(scene, quality = 1) {
         hand,
         patient
           ? V(0.423 * sign, -0.559, 0.008)
-          : V(sign * (0.621 + 0.275 * aim + 0.568 * prone), -1, -0.54 - 0.27 * walk),
+          : V(
+              sign * (0.553 + 0.237 * aim + 0.568 * prone + 0.24 * shoulder.x * shift),
+              -1,
+              -0.54 - 0.27 * walk,
+            ),
         0.295,
       )
       link('upper', shoulder, elbow)
       link('fore', elbow, hand)
-      part('hand', hand)
+      part('hand', hand, !free && !grip && !scout ? gunrot : Q())
       if (working && !digging && sign === 1 && (workId === 'construct' || workId === 'repair'))
         draw('tool', () => accessory('tool'), at(hand), facing.clone().multiply(Q(action * 0.394)))
     }
@@ -1209,7 +1424,11 @@ export function buildModels(scene, quality = 1) {
     let facing = a.hull
     if (!wreck && (u.moving || u.towedBy != null) && travel > 0.001) facing = Math.atan2(dx, dz)
     a.hull += Math.atan2(sin(facing - a.hull), cos(facing - a.hull)) * blend * 0.506
-    const rot = Q(wreck ? 0.054 : a.walk * 0.014 * cos(t * 6), a.hull, wreck ? -0.104 : u.disabled ? 0.053 : 0)
+    const rot = Q(
+      wreck ? 0.054 : a.walk * 0.014 * cos(t * 6),
+      a.hull,
+      wreck ? -0.104 : u.disabled ? 0.053 : 0,
+    )
     draw(
       'vehicle' + u.role + s + wreck,
       () => (truck ? supplyTruck(s, wreck) : vehicle(s, u.role, wreck)),
@@ -1275,8 +1494,10 @@ export function buildModels(scene, quality = 1) {
   // Cull the whole batch including shadows, casualties, linked equipment
   // and cable endpoints. Hidden poses are discarded to avoid interpolating
   // from old intelligence when a contact appears again.
+  const parcels = new Map()
   function sync(sim, dt, visible = () => true, personVisible = () => true) {
     const t = sim.t
+    parcels.clear()
     for (const m of batches.values()) m.count = 0
     const present = new Set()
     for (const u of sim.units) {
@@ -1330,6 +1551,14 @@ export function buildModels(scene, quality = 1) {
         }
         figure(u.side, u.role, V(a.x, 0, a.z), a.yaw, {
           time: a.clock,
+          id: u.id,
+          partner: i === 0 ? (u.handoff?.targetId ?? u.receiving) : null,
+          kit: u.kit,
+          // Enemy kit silhouettes are public, exact remaining stock is not.
+          plate: u.side ? true : (a.plate ?? u.plates > i),
+          bricks: Math.ceil(((u.side ? 2 : Math.ceil((u.spareAmmo || 0) / 2)) - i) / u.n),
+          corp: u.corps,
+          trade: u.trade,
           step: a.phase,
           walk: a.walk,
           low: a.stance,
@@ -1372,6 +1601,16 @@ export function buildModels(scene, quality = 1) {
         fall,
         dead: c.dead,
       })
+    }
+    for (const { partner, p, progress, sharing, facing } of parcels.values()) {
+      if (!sharing || progress < 0.08) continue
+      const receiver = parcels.get(partner)
+      const f = clamp((progress - 0.55) / 0.21)
+      if (receiver) {
+        p.lerp(receiver.p, f)
+        p.y += 0.22 * sin(PI * f)
+      } else if (f > 0) continue
+      draw('brick', () => accessory('brick'), p, facing)
     }
     for (let m of batches.values()) {
       m.visible = m.count > 0

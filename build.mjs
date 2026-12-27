@@ -19,6 +19,8 @@ const css = [
   read('src/planner.css'),
   read('src/actions.css'),
   read('src/nodeUI.css'),
+  read('src/staff.css'),
+  read('src/deck.css'),
 ]
   .join('\n')
   .replace('TITLE_FONT', 'data:font/woff;base64,' + b64('assets/title.woff'))

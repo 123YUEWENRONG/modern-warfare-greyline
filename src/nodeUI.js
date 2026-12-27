@@ -110,7 +110,7 @@ function taskChain(o, mode, assigned, watch) {
  <div class="nd-why">${o.worker ? '<b>' + escape(o.worker) + '</b>' : ''}${escape(mode === 'block' && watch ? watch.status + ' · 强度 ' + Math.round(watch.value * 100) + '% · ' + watch.reason : o.reason || (o.online ? '节点在线，支援周边分队。' : '等待分队进入节点。'))}</div>`
 }
 
-function policySummary(p) {
+export function policySummary(p) {
   const targets = [...p.sequence].filter((k) => p.modes[k] === 'take')
   const block = [...p.sequence].filter((k) => p.modes[k] === 'block')
   if (!targets.length) return ['至少保留一处夺取目标', false]

@@ -1,3 +1,5 @@
+import { siteBar, sitePlan } from './siteOrders.js'
+import { FieldDeck, kitText } from './fieldDeck.js'
 import { width as mapWidth, depth as mapDepth, halfX as edgeX, halfZ as edgeZ } from './frontier.js'
 import { openStaff } from './staffUI.js'
 import { steer, actions, stopDirect, rules } from './command.js'
@@ -157,7 +159,7 @@ export class Battle {
   <div id="decision"></div>
   <section class="mini panel"><div id="layerbar"></div><canvas id="map"></canvas><div id="mapkeys"></div></section>
   <div class="maptools">${ib('zoomIn', 'add', '放大')}${ib('zoomOut', 'minus', '缩小')}${ib('resetCamera', 'scope', '回到初始视角')}${ib('hide', 'eye', '隐藏界面 · Tab')}</div>
-  <div id="playbar"></div><div class="sf-intercept"></div>
+  <section id="qDeck" aria-label="现场指挥"></section><div id="playbar"></div><div class="sf-intercept"></div>
   </div><div id="hiddenHint">${btn('hide', '恢复界面　Tab', 'flat')}</div>
   </main>`
     this.world = new World($('#field'), s, app.sound, app.opt)
@@ -165,6 +167,7 @@ export class Battle {
     this.world.shade = this.fogMode === 0
     this.world.refreshFog()
     this.ctx = $('#plot').getContext('2d')
+    this.deck = new FieldDeck(this)
     this.resize()
     this.bind()
     this.orders()
@@ -314,14 +317,17 @@ export class Battle {
       down = p
       touches.set(e.pointerId, p)
       el.setPointerCapture(e.pointerId)
+      this.deck.start(e)
       drag = false
       if (touches.size >= 2) {
+        this.deck.stroke = null
         lastDist = td()
         drag = true
       }
     }
     el.onpointermove = (e) => {
       this.pointer = { x: e.clientX, y: e.clientY }
+      if (this.deck.active && e.pointerType !== 'touch') this.deck.hover = w.point(e.clientX, e.clientY)
       if (down && touches.has(e.pointerId)) {
         touches.set(e.pointerId, this.pointer)
         if (touches.size >= 2) {
@@ -340,6 +346,10 @@ export class Battle {
           dy = down.y - e.clientY
         if (drag || Math.hypot(dx, dy) > 4) {
           drag = true
+          if (this.deck.drag(e)) {
+            down = this.pointer
+            return
+          }
           if (e.buttons === 2) {
             w.opening = false
             w.angle += dx * 0.006
@@ -348,9 +358,11 @@ export class Battle {
         }
       }
       this.hover = this.find(e)?.id
-      el.style.cursor = this.aim ? 'crosshair' : drag ? 'grabbing' : this.hover ? 'pointer' : 'grab'
+      el.style.cursor =
+        this.aim || this.deck.active ? 'crosshair' : drag ? 'grabbing' : this.hover ? 'pointer' : 'grab'
     }
     el.onpointercancel = () => {
+      this.deck.stroke = null
       touches.clear()
       down = null
     }
@@ -360,6 +372,10 @@ export class Battle {
         down = [...touches.values()][0]
         return
       }
+      if (drag && down && this.deck.stroke?.length > 1) {
+        this.deck.mark(w.point(e.clientX, e.clientY), null, true)
+      }
+      this.deck.stroke = null
       if (!drag && down) {
         let p = w.point(e.clientX, e.clientY)
         if (safelySteer(this, p, e.button)) {
@@ -367,13 +383,40 @@ export class Battle {
           return
         }
         if (e.button === 2) {
-          this.aim = false
-          this.orders()
-        } else if (this.aim) this.setGoal(p)
+          if (this.deck.active) this.deck.act('back')
+          else if (
+            !this.aim &&
+            this.selected &&
+            !this.hide &&
+            !this.s.staff[0].direct &&
+            actions.move.roles.includes(this.deck.u?.role)
+          ) {
+            this.deck.act('move')
+            this.deck.mark(p)
+          } else {
+            this.aim = false
+            this.orders()
+          }
+        } else if (this.deck.active) this.deck.mark(p, this.find(e))
+        else if (this.aim) this.setGoal(p)
         else {
           let hit = this.find(e)
+          if (!hit) {
+            let best = 17
+            for (const u of this.s.units)
+              if (!u.side && u.n && !u.wreck && !u.transit) {
+                const v = w.project(u, 0.8),
+                  d = Math.hypot(v.x - e.clientX, v.y - e.clientY)
+                if (d < best) {
+                  hit = { id: u.id, friend: true }
+                  best = d
+                }
+              }
+          }
+          this.site = null
           this.selected = hit?.friend ? hit.id : null
           this.intelId = hit && !hit.friend ? hit.id : null
+          this.deck.refresh()
           this.nextHud = -1
         }
       }
@@ -482,6 +525,7 @@ export class Battle {
     $('#orders').innerHTML =
       `<div class="tabs">${['任务', '授权', '编组', '后勤'].map((t, i) => btn('tab/' + i, t, tab === i ? 'current' : '')).join('')}${ib('collapse', this.collapsed ? 'add' : 'minus', '收放面板')}</div>
   ${this.collapsed ? '' : '<div class="nd-links">' + btn('planner', icon('map', 16) + (s.tick ? '战术图' : '推演部署') + '<kbd>P</kbd>', 'planopen', '调整编组、路线与工事 · P') + btn('nodes', icon('radio', 16) + '节点指挥<kbd>N</kbd>', 'planopen', '节点指挥 · N') + '</div>'}
+  ${this.collapsed ? '' : btn('quick/pick', icon('army', 16) + '现场指挥 <small>点我方标记选队</small><kbd>V</kbd>', 'q-open')}
   ${this.collapsed ? '' : btn('staff', icon('pulse', 16) + '参谋态势板 <b id="sf-budget"></b><kbd>T</kbd>', 'sf-open')}
   <div class="orderbody"  ${this.collapsed ? 'hidden' : ''}>${html}</div><div id="delivery"></div>`
     this.nextHud = -1
@@ -547,6 +591,7 @@ export class Battle {
     return u
       ? `<div class="pair"><h3>${u.side ? '敌方 · ' : ''}${u.name}　<em>${u.tradeName || names[u.role]}</em></h3>${close}</div>
   ${u.equipment ? '<p class="kit-line">' + u.equipment + (u.grenades != null ? ' · 剩余 ' + u.grenades + ' 枚' : '') + (u.cellPower != null ? ' · 电量 ' + Math.ceil(u.cellPower) + ' 秒' : '') + '</p>' : ''}
+  ${kitText(u) ? '<p class="kit-line">' + kitText(u) + '</p>' : ''}
   ${s.t - (u.rushWarn ?? -10) < 4 ? '<div class="danger">开阔地连续受火 · 改线或封烟</div>' : ''}
   ${!u.side ? unitReadout(s, u) : ''}
   ${!u.side && u.directive ? '<div class="amber">' + actions[u.directive.kind].name + ' · ' + (s.t < u.directive.start ? '等待 ' + Math.ceil(u.directive.start - s.t) : '余 ' + Math.ceil(u.directive.until - s.t)) + ' 秒</div>' : ''}
@@ -703,6 +748,8 @@ export class Battle {
             )
             .join(''),
       )
+    this.deck.refresh()
+    if (this.site) livePanel($('#qDeck'), siteBar(s, this.site))
     livePanel($('#info'), this.info())
     const log = s.logs.filter((l) => l.side !== 1)
     livePanel(
@@ -731,11 +778,22 @@ export class Battle {
           .join(''),
     )
     const req = s.requests.find((r) => r.side === 0 && r.decision == null)
+    const correcting =
+      req && q.find((x) => x.patch.directive?.kind === 'adjust' && x.patch.directive.subject === req.id)
     const prompt = req
       ? [
           '火力待批 · ' + Math.ceil(req.expires - t) + ' 秒',
-          req.text,
-          btn('accept/' + req.id, '批准', 'primary') +
+          req.text +
+            (correcting
+              ? ' · 修正传递中' + (this.paused ? '，先继续行动收令' : '')
+              : req.correction
+                ? ' · 已修正 ' + xy(req.correction)
+                : ''),
+          btn(
+            'accept/' + req.id,
+            correcting ? '按原点批准' : req.correction ? '批准修正' : '批准',
+            'primary',
+          ) +
             btn('deny/' + req.id, '否决') +
             (req.type === 'mortar' ? btn('correct/' + req.unitId, '修正') : ''),
         ]
@@ -744,7 +802,7 @@ export class Battle {
         : null
     livePanel(
       $('#decision'),
-      prompt
+      prompt && !(req && this.deck.d?.kind === 'adjust' && this.deck.d.subject === req.id)
         ? '<div class="panel signal"><div class="pair"><strong>' +
             prompt[0] +
             '</strong>' +
@@ -880,17 +938,32 @@ export class Battle {
   }
   key(e) {
     if (e.repeat) return
+    if (this.deck.active && e.code === 'Enter') {
+      e.preventDefault()
+      this.deck.act('send')
+      return
+    }
+    if (this.deck.active && e.code === 'Backspace') {
+      e.preventDefault()
+      this.deck.act('undo')
+      return
+    }
     if (e.code === 'Escape') {
+      if (this.deck.active) {
+        this.deck.act('back')
+        return
+      }
       if (this.aim) {
         this.aim = false
         this.orders()
-      } else if (this.selected || this.intelId) this.act('clear')
+      } else if (this.selected || this.intelId || this.site) this.act('clear')
       else if (this.hide) this.act('hide')
       else this.app.options()
       return
     }
     const act = {
       Space: 'pause',
+      KeyV: 'quick/pick',
       KeyF: 'fog',
       KeyP: 'planner',
       KeyN: 'nodes',
@@ -918,6 +991,40 @@ export class Battle {
     const w = this.world,
       s = this.s
     this.nextHud = -1
+    if (key === 'site' && this.site) {
+      const { code, act } = this.site
+      if (param === 'close') this.act('clear')
+      else if (param === 'send' && act) {
+        const { policy, why } = sitePlan(s, code, act)
+        if (!why) {
+          this.send({ policy })
+          this.site.act = ''
+          this.app.toast('节点改令已发送 · ' + code)
+        }
+      } else this.site.act = act === param ? '' : param
+      return
+    }
+    if (
+      [
+        'clear',
+        'follow',
+        'aim',
+        'hide',
+        'staff',
+        'planner',
+        'nodes',
+        'homeGoal',
+        'quick',
+        'correct',
+      ].includes(key)
+    )
+      this.site = null
+    if (key === 'quick') {
+      this.deck.act(param)
+      return
+    }
+    if (['clear', 'follow', 'aim', 'hide', 'staff', 'planner', 'nodes', 'homeGoal'].includes(key))
+      this.deck.cancel()
     switch (key) {
       case 'pause':
         this.pause()
@@ -934,14 +1041,24 @@ export class Battle {
         this.prompt = null
         openStaff(this.app, param)
         break
-      case 'correct':
-        openStaff(this.app, param)
-        {
-          const select = $('#sf-kind')
-          select.value = 'adjust'
-          select.dispatchEvent(new Event('change', { bubbles: true }))
+      case 'correct': {
+        const request = s.requests.find(
+          (q) => q.side === 0 && q.unitId === Number(param) && q.type === 'mortar' && q.decision == null,
+        )
+        if (!request || !live(s.units[request.unitId - 1])) {
+          this.app.toast('火力申请已经结束')
+          break
         }
+        if (s.staff[0].direct) {
+          this.app.toast('请先结束直接接管')
+          break
+        }
+        this.pause(true)
+        this.deck.locate(request.unitId)
+        this.deck.act('adjust')
+        w.moveTo = { x: request.x, z: request.z }
         break
+      }
       case 'releaseDirect':
         if (stopDirect(s)) {
           this.commandLog.push({ tick: s.tick, stopDirect: true })
@@ -961,7 +1078,11 @@ export class Battle {
         if (this.aim) this.setGoal(target)
         else {
           w.moveTo = { x: target.x, z: target.z }
-          this.app.toast(target.code + ' · ' + target.name + '　' + target.label + ' · ' + nodeStatus(target))
+          if (!this.deck.active && !s.staff[0].direct) {
+            this.selected = this.intelId = null
+            this.deck.cancel()
+            this.site = { code: target.code, act: '' }
+          }
         }
         break
       }
@@ -1028,6 +1149,7 @@ export class Battle {
         break
       case 'clear':
         this.selected = this.intelId = null
+        this.deck.refresh()
         break
       case 'follow':
         this.selected = Number(param)

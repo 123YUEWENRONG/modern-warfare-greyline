@@ -8,6 +8,8 @@ export function fresh(seed = 337) {
     stage: 0,
     theater: 'village',
     scale: 'standard',
+    redKit: 'standard',
+    blueKit: 'standard',
     redForce: 'field',
     blueForce: 'ridge',
     sequence: 'ABC',

@@ -114,6 +114,37 @@ export function buildWorks(scene, quality = 0) {
               variation() * 0.25,
             ])
         }
+      } else if (w.kind === 'wire') {
+        // A helical strand across weathered posts. Each bay is rendered
+        // independently so a single glimpse cannot reveal the whole line.
+        for (const end of k ? [1] : [-1, 1]) {
+          const px = x + end * width * 0.5
+          b(px, 0.51, 0, 0.09, 1.02, 0.09, 0x564430, 0.08 * variation())
+          b(px, 0.9, 0, 0.102, 0.102, 0.102, 0xefcc88)
+        }
+        for (const h of [0.24, 0.78]) b(x, h, 0, width, 0.035, 0.035, 0x5e625e)
+        const turns = Math.max(2, Math.round(width / 0.6))
+        const n = turns * (quality ? 10 : 7)
+        const step = width / n,
+          angle = (2 * Math.PI * turns) / n
+        const radius = 0.46
+        const chord = 2 * radius * Math.sin(angle / 2)
+        for (let j = 0; j < n; j++) {
+          const a = (j + 0.5) * angle
+          // Rotate the local X axis along the next chord of the helix.
+          b(
+            x - width / 2 + (j + 0.5) * step,
+            0.5 + radius * Math.cos(a) * Math.cos(angle / 2),
+            radius * Math.sin(a) * Math.cos(angle / 2),
+            Math.hypot(step, chord) + 0.02,
+            0.041,
+            0.041,
+            j % 2 ? 0x646866 : 0xaba997,
+            a + Math.PI / 2,
+            0,
+            Math.atan2(chord, step),
+          )
+        }
       } else if (w.kind === 'barrier') {
         // Riveted, weathered steel crosses, with independent flange profiles.
         for (const z of [-0.79, 0.79]) {

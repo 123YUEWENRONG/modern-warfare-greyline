@@ -1,3 +1,4 @@
+import { workTypes } from './works.js'
 import { halfX as edgeX, halfZ as edgeZ } from './frontier.js'
 import { friendly, hostile } from './factions.js'
 import { nodeStatus } from './nodeUI.js'
@@ -59,6 +60,7 @@ export function plot(b) {
   c.clearRect(0, 0, W, H)
   b.hits = []
   if (b.hide) return
+  b.deck?.draw()
   function line(pts, col, width = 1, dash = [], fill) {
     c.lineWidth = width
     c.setLineDash(dash)
@@ -129,6 +131,33 @@ export function plot(b) {
       disc(h, 125, blue + 'bb', 1, null, [8, 6])
       for (let u of w.near) line([pr(h, 2), pr(u, 1)], (u.link > 0.5 ? blue : red) + 'c0', 1, [3, 4])
     }
+  }
+  // Local indications are strictly friendly. Hidden works never appear here.
+  if (b.deck?.active && b.deck.d.kind === 'adjust') {
+    const a = s.requests.find((q) => q.side === 0 && q.id === b.deck.d.subject)
+    if (a) disc(a, 6, gold, 1.7, gold + '1d', [5, 3])
+  }
+  for (const work of s.works || []) {
+    if (work.side || ['done', 'destroyed', 'cancelled'].includes(work.status)) continue
+    const start = pr(work),
+      end = pr({ x: work.tx, z: work.tz }),
+      shade = work.status === 'paused' ? '#ffac8f' : '#a0e6d1'
+    const fraction = clamp(work.progress || 0, 0, 1)
+    line([start, end], shade, 1.8, [4, 4])
+    if (fraction)
+      line(
+        [start, { x: start.x + (end.x - start.x) * fraction, y: start.y + (end.y - start.y) * fraction }],
+        shade,
+        3,
+      )
+    const action = { queued: '待派工', moving: '在途', paused: '暂停', building: '施工' }[work.status]
+    label(
+      (start.x + end.x) * 0.5,
+      Math.min(start.y, end.y) - 14,
+      workTypes[work.kind].name + ' · ' + action + ' ' + pct(fraction),
+      shade,
+      11,
+    )
   }
   // Contact belt is a smoothed interpolation of reported sightings. Never query hidden units here.
   const sightings = w.known.filter((e) => !e.disabled && e.confidence > 0.18)

@@ -93,6 +93,7 @@ export function initMembers(s, u) {
         name: u.name + '·' + String(slot + 1).padStart(2, '0'),
         bias,
         hp: 100,
+        plate: u.kit === 'plate',
         ammo: 0,
         training: clamp(u.training * (0.94 + 0.12 * sample(seed + 1)), 0.45, 1.25),
         morale: clamp(u.morale + 0.08 * (bias - 0.5)),
@@ -159,7 +160,9 @@ function observe(s, u, m) {
   // The squad passes candidate sightings only. A soldier at a different
   // corner cannot act on a teammate's line of sight through solid cover.
   const range =
-    u.sight * (1 - 0.22 * m.suppression - 0.12 * m.fatigue) * (1 - 0.08 * s.weather.wet - 0.05 * s.weather.snow)
+    u.sight *
+    (1 - 0.22 * m.suppression - 0.12 * m.fatigue) *
+    (1 - 0.08 * s.weather.wet - 0.05 * s.weather.snow)
   for (const id of u.seen) {
     const t = s.units[id - 1]
     if (!exists(t) || t.side === u.side) continue
@@ -290,9 +293,18 @@ export function memberFire(s, u, t, spent) {
   m.posture = 'fire'
   m.fatigue = clamp(m.fatigue + 0.012)
   intent(m, 'fire', '开火', '射界复核通过')
-  entry(s, u, m, 'action', '开火', m.reason, '消耗 ' + spent + ' 份 · 个人余弹 ' + m.ammo, u.lastAction?.chain)
+  entry(
+    s,
+    u,
+    m,
+    'action',
+    '开火',
+    m.reason,
+    '消耗 ' + spent + ' 份 · 个人余弹 ' + m.ammo,
+    u.lastAction?.chain,
+  )
 }
-export function memberHit(s, u, damage, attacker) {
+export function memberHit(s, u, damage, attacker, smallArms = false) {
   if (!current(s, u)) return null
   const direct = attacker?.lastShot === s.t && attacker.lastShotTarget === u.id
   const origin = (direct && attacker.members?.find((m) => m.id === attacker.shooterId)) || attacker
@@ -323,9 +335,26 @@ export function memberHit(s, u, damage, attacker) {
   m.suppression = clamp(m.suppression + 0.31)
   m.morale = clamp(m.morale - 0.15)
   m.nextThink = 0
+  if (smallArms && m.plate && damage > 0) {
+    m.plate = false
+    u.plates--
+    s.stats[u.side].plateHits++
+    const absorbed = Math.round(0.6 * damage)
+    damage *= 0.4
+    entry(
+      s,
+      u,
+      m,
+      'counter',
+      '护板破损',
+      '挡下 ' + absorbed + ' 点轻武器伤害',
+      '本队完好护板 ' + u.plates + ' 块',
+    )
+  }
   total -= Math.min(m.hp, damage)
   m.hp = Math.max(0, m.hp - damage)
   if (!m.hp) {
+    if (m.plate) u.plates--
     n--
     m.aidId = null
     m.moving = m.firing = false
@@ -385,7 +414,8 @@ function shelter(s, u, m, t, hide) {
     if (value <= score) continue
     if (
       u.members.some(
-        (p) => p !== m && p.hp > 0 && (dist2(p, q) < 0.42 || (p.destination && dist2(p.destination, q) < 0.3)),
+        (p) =>
+          p !== m && p.hp > 0 && (dist2(p, q) < 0.42 || (p.destination && dist2(p.destination, q) < 0.3)),
       )
     )
       continue
@@ -512,7 +542,12 @@ function decide(s, u, m, rank, moving) {
     }
     m.destination = follow(s, u, m, rank)
     const bound = !!(t || a?.id === 'bound' || u.drill?.mode === 'bound')
-    return intent(m, bound ? 'bound' : 'move', bound ? '短跃进' : '跟进', bound ? '交替转移' : '保持队形与通路')
+    return intent(
+      m,
+      bound ? 'bound' : 'move',
+      bound ? '短跃进' : '跟进',
+      bound ? '交替转移' : '保持队形与通路',
+    )
   }
   if (t && m.ammo && m.cover < 0.28 && s.t >= (m.nextCover || 0)) {
     m.nextCover = s.t + 2.6 + m.bias
@@ -609,7 +644,16 @@ export function thinkMembers(s, u, dt = 0.1) {
         m.aidId = null
       }
       if (previous !== m.mode && ['seek', 'guard', 'bound', 'rest'].includes(m.mode) && !(m.logAfter > s.t)) {
-        entry(s, u, m, 'action', m.state, m.reason, m.targetId ? '保持目视' : '按本地条件判断', u.drill?.chain)
+        entry(
+          s,
+          u,
+          m,
+          'action',
+          m.state,
+          m.reason,
+          m.targetId ? '保持目视' : '按本地条件判断',
+          u.drill?.chain,
+        )
         m.logAfter = s.t + 24
       }
     }

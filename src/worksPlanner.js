@@ -27,7 +27,9 @@ export class WorksPlanner {
   constructor(planner) {
     this.p = planner
     this.kind = 'wall'
-    this.pending = (planner.s.queue || []).flatMap((q) => (q.side === 0 ? q.patch.plan?.works || [] : []))
+    this.pending = (planner.s.queue || []).flatMap((q) =>
+      q.side === 0 ? q.patch.construction || q.patch.plan?.works || [] : [],
+    )
     // draft() may carry forward a previous plan which is still in transit.
     delete planner.data.works
   }

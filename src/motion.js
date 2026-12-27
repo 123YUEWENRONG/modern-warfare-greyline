@@ -24,6 +24,10 @@ function member(id, i, side) {
     clock: roll(6) * 37,
     sector: (i === 0 ? 0 : side * (i % 2 ? -1 : 1)) * (0.22 + roll(7) * 0.6),
     ready: roll(8),
+    // A habit belongs to the person, not his current rank in the file.
+    holdHeight: roll(12),
+    fold: roll(13),
+    stepCarry: roll(14) * 0.065,
     phase: roll(9),
     peek: 0,
     peekSide: 1,
@@ -127,12 +131,16 @@ function steps(a, dt, vx, vz) {
     const foot = a.feet[a.next]
     const f = dist(foot, foot.goal) + 0.095 >= error ? foot : candidate
     a.next = f.sign > 0 ? 0 : 1
-    a.swing = { f, x: f.x, z: f.z, yaw: f.yaw, t: 0, duration }
+    a.swing = { f, x: f.x, z: f.z, yaw: f.yaw, t: a.stepCarry / duration, duration }
+    a.stepCarry = 0
   }
   if (a.swing) {
     const b = a.swing,
       f = b.f
-    b.t = clamp(b.t + dt / b.duration)
+    // Preserve the fractional step across frames. Rounding every landing
+    // up to a whole frame made the file fall into lockstep at low FPS.
+    const spent = b.t * b.duration + dt
+    b.t = clamp(spent / b.duration)
     const r = b.t,
       k = r * r * (3 - 2 * r)
     // Swing around the supporting leg. Finish the step into a planted
@@ -147,7 +155,10 @@ function steps(a, dt, vx, vz) {
     f.pitch = sin(2 * PI * r) * (0.32 + 0.29 * a.run) * a.walk
     f.yaw = b.yaw + angle(b.yaw, a.yaw) * k
     a.phase = (r + (f.sign > 0 ? 1 : 0)) * 0.5
-    if (r >= 1) a.swing = null
+    if (r >= 1) {
+      a.stepCarry = clamp(spent - b.duration, 0, min(0.08, b.duration * 0.6))
+      a.swing = null
+    }
   }
   for (const f of a.feet) {
     let dx = f.x - a.x,
@@ -158,6 +169,61 @@ function steps(a, dt, vx, vz) {
     f.turn = clamp(angle(a.yaw, f.yaw), -0.55, 0.55)
   }
 }
+
+// Upper-body movements overlap. Look first, bring the weapon up, settle the
+// stock and finally load the forward knee. A hit breaks the pose immediately.
+function postureLayers(
+  a,
+  u,
+  dt,
+  initial,
+  free,
+  lead,
+  active,
+  pinned,
+  inCover,
+  expose,
+  suppression,
+  mode,
+  id,
+) {
+  const ready = free && !pinned && !a.shoot && !a.grip
+  const standing = ready && !active && a.walk < 0.23
+  const recoilAway = ready && (a.duck > 0.18 || id === 'hide' || mode === 'seek' || suppression > 0.53)
+  const behindWall = inCover && a.wall && !a.over && !expose
+  const busy = mode === 'aim' || mode === 'fire' || mode === 'guard' || id === 'guard'
+  const observer = lead && u.role === 'scout' && u.trade !== 'signaller'
+  const binoculars =
+    standing &&
+    observer &&
+    !recoilAway &&
+    !behindWall &&
+    a.aim < 0.91 &&
+    (u.trade === 'observer' || (!busy && (a.clock + 2 * a.ready) % 6 < 3.5))
+  const blend = (prev, target, enter, exit) =>
+    initial ? +target : mix(prev || 0, +target, ease(target ? enter : exit, dt))
+  a.glass = blend(a.glass, binoculars, 6.8, 13)
+  a.tuck = blend(a.tuck, ready && (recoilAway || behindWall), 13 * a.pace, 6)
+  a.brace = blend(a.brace, inCover && expose && a.over && a.wall && !recoilAway && !binoculars, 8.3, 11)
+  // Differentiate a short carbine carried across the chest from a lowered
+  // support weapon. Stow the gun first when both hands are needed elsewhere.
+  const tucked = clamp((0.59 + 0.32 * a.fold) * a.run + 0.22 * a.walk + 0.43 * +(id === 'rest'))
+  const sling = ready && (u.role === 'mg' || u.role === 'sniper') ? 0.5 : 1
+  a.cradle = blend(a.cradle, ready ? tucked * sling : 0, 7 * a.pace, 12)
+  const onKnee =
+    (standing || a.shoot) &&
+    !active &&
+    !pinned &&
+    a.stance > 0.58 &&
+    !a.job &&
+    !a.carry &&
+    (inCover || busy || recoilAway || id === 'rest' || u.role === 'mg')
+  a.kneel = blend(a.kneel, onKnee, 6 * a.pace, 10)
+  // Anticipate the prone transition with one free palm. Use the same
+  // intermediate pose in reverse when pushing back up.
+  a.plant = free && !a.shoot ? sin(PI * a.prone) ** 2 : 0
+}
+
 function animate(a, u, s, sim, dt, i, opponent, person) {
   const isNew = a.x === undefined
   const time = (a.clock += dt)
@@ -187,10 +253,13 @@ function animate(a, u, s, sim, dt, i, opponent, person) {
   // The operator services his equipment. The other file covers the work.
   // Independent short offsets preserve the team timing without making
   // every member reach for a magazine on the same frame.
-  const handling = ['reload', 'jam', 'barrel', 'switchAmmo', 'smoke', 'melee'].includes(id)
+  const transfer = !!(u.handoff || u.receiving || id === 'handoff')
+  const handling = transfer || ['reload', 'jam', 'barrel', 'switchAmmo', 'smoke', 'melee'].includes(id)
   const servicing = handling && (lead || (!person && id === 'reload' && i % 2 === 0)) && !u.carry
   const striking = servicing && id === 'melee'
-  const hands = servicing ? id : null
+  const hands = servicing ? (transfer ? 'handoff' : id) : null
+  a.sharing = !!(lead && u.handoff)
+  a.plate = person?.plate
   if (hands) {
     a.motionId = hands
     if (striking) {
@@ -200,6 +269,8 @@ function animate(a, u, s, sim, dt, i, opponent, person) {
         a.progress = progress
       }
       a.progress = clamp(a.progress + dt / (u.action.duration || 0.82), progress, min(1, progress + 0.09))
+    } else if (transfer) {
+      a.progress = clamp(u.handoff?.progress ?? progress)
     } else a.progress = clamp((progress - (lead ? 0 : a.delay * 0.5)) / (lead ? 1 : 1 - a.delay * 0.5))
   } else if (a.motionId === 'melee' && u.lastAction === a.stroke && a.stroke?.outcome === 'done') {
     a.progress = 1
@@ -269,6 +340,7 @@ function animate(a, u, s, sim, dt, i, opponent, person) {
     let nearest = 2.3
     a.peekSide = Math.sign(a.lane)
     a.over = true
+    a.wall = false
     for (const o of list) {
       if (o.kind === 'water' || o.hp === 0) continue
       const ox = clamp(p.x, o.x - o.w / 2, o.x + o.w / 2) - p.x
@@ -276,6 +348,7 @@ function animate(a, u, s, sim, dt, i, opponent, person) {
       const distance = hypot(ox, oz)
       if (distance >= nearest) continue
       nearest = distance
+      a.wall = distance < 1.44 && ox * sin(yaw) + oz * cos(yaw) > -0.1
       const side = cos(yaw) * (p.x - o.x) - sin(yaw) * (p.z - o.z)
       a.peekSide = Math.sign(side) || a.peekSide
       a.over = o.h < 1.46
@@ -404,7 +477,10 @@ function animate(a, u, s, sim, dt, i, opponent, person) {
   const steer = yaw + (guard && !person ? a.sector : 0) + (coveringAlone ? 0 : scan * (guard ? 0.215 : 0.064))
   const travel = v > 0.17 ? atan2(dx, dz) : steer
   let facing = travel + angle(travel, steer) * (alert ? 0.85 : guard ? 0.78 : 1 - a.walk)
-  if (striking) facing = face ?? u.yaw ?? 0
+  if (hands === 'handoff') {
+    const peer = sim.units?.find((v) => v.id === (u.handoff?.targetId ?? u.receiving) && v.side === u.side)
+    if (peer) facing = atan2(peer.x - a.x, peer.z - a.z)
+  } else if (striking) facing = face ?? u.yaw ?? 0
   else if (build) facing = u.yaw ?? yaw
   else if (id === 'reverse' && free) facing = steer
   else if (id === 'slice' && free) facing += edge * 0.52
@@ -458,6 +534,7 @@ function animate(a, u, s, sim, dt, i, opponent, person) {
   a.shoulder = mix(a.shoulder || 0, cos(2 * PI * a.phase) * a.walk, ease(13, dt))
   a.settle = mix(a.settle || 0, (a.stance - (a.prevLow ?? a.stance)) / max(dt, 0.01), ease(9, dt))
   a.prevLow = a.stance
+  postureLayers(a, u, dt, isNew, free, lead, active, pinned, inCover, expose, suppression, mode, id)
 }
 
 export function poseSquad(cache, sim, u, dt, opponent) {

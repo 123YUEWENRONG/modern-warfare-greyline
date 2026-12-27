@@ -853,7 +853,7 @@ export function transmit(s, q) {
     b = s.staff[i],
     d = q.patch.directive,
     u = s.units[d?.uid - 1]
-  const timed = d || q.patch.plan || q.patch.reserve != null
+  const timed = d || q.patch.plan || q.patch.construction || q.patch.reserve != null
   const offline = s.command[i].link < 0.23
   const why = offline
     ? '指挥网中断'

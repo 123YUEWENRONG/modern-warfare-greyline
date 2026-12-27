@@ -1,3 +1,4 @@
+import { kits } from './kit.js'
 import { faction, corps, trades } from './formations.js'
 import { width as mapWidth, depth as mapDepth, halfX as edgeX, halfZ as edgeZ } from './frontier.js'
 import { crossing } from './nodes.js'
@@ -82,6 +83,8 @@ export function scenarioName(c) {
 export function scenarioMenu(app) {
   const c = app.draft
   const cfg = {
+    redKit: c.redKit || 'standard',
+    blueKit: c.blueKit || 'standard',
     redForce: c.redForce || 'field',
     blueForce: c.blueForce || 'ridge',
     difficulty: c.difficulty || 'training',
@@ -98,7 +101,8 @@ export function scenarioMenu(app) {
       heading('作战编制', '红方由你指挥') +
       ['redForce', 'blueForce']
         .map((key, i) => {
-          const f = faction(cfg[key])
+          const f = faction(cfg[key]),
+            pack = i ? 'blueKit' : 'redKit'
           return (
             '<section class="corps-panel ' +
             (i ? 'enemy' : '') +
@@ -108,6 +112,8 @@ export function scenarioMenu(app) {
             [f.gun, f.belt, f.optic].join('　/　') +
             '</div>' +
             p(f.detail) +
+            pick(pack, i ? '蓝方携行' : '红方携行', list(kits), cfg[pack]) +
+            p(kits[cfg[pack]].hint) +
             '</section>'
           )
         })
@@ -178,6 +184,11 @@ export function introduction(app) {
       '<li><b>分配兵力</b>　「推演」可以框选编组、画路线、设置出发时间或修工事。红色为我方，蓝色为已发现的敌军，橙色为目标。敌军位置会随视野和报告过期而丢失。</li>' +
       '<li><b>判断是否介入</b>　按 T 或点「参谋」。优先看风险和代价。普通任务交给分队自主执行。需要纠偏时，选「小队指令」和兵种，在图上点选或画线，检查代价再发送。时钟恢复后才会传令。</li>' +
       '<li><b>复核</b>　每隔约 40 秒查看保障条。态势板能追查指令为何延迟。战报点「指挥复盘」比较改令前后的记录。按 I 或打开通信中的动作诊断可查看单兵。</li></ol>' +
+      '<details open><summary>现场指挥 · 不必离开战场</summary>' +
+      p(
+        '点红方标记或按 V 选队。点「机动」直接在地面画路线，「压制」从阵位拖向射向。「掩护跃进」再点另一队担任掩护，画出机动路线。两令独立传递。视界图的青色代表观察，金色代表直射，橙色表示遮挡。点「构筑」能就地画工事。',
+      ) +
+      '</details>' +
       '<details open><summary>阵营、兵种与强攻风险</summary>' +
       p(
         '对局设置可分别选择红蓝双方的装备与人员特性。高速冲过开阔地，连续受火或遭遇交叉射击时更容易伤亡。用烟幕挡住视线，轮流掩护，留一组控制撤离路线。',

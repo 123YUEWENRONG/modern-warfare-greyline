@@ -1,3 +1,4 @@
+import { issueKit, updateHandoffs, stopHandoff, returnPacks } from './kit.js'
 import { faction, sections, equip, knowsRange, grenadier, crossingRisk } from './formations.js'
 import { explanation, updateReadings } from './initiative.js'
 import { traverse } from './approach.js'
@@ -141,6 +142,7 @@ const reinforcements = [
 const active = (u) => (fighter(u) || ['scout', 'sniper', 'mg', 'at'].includes(u.role)) && live(u)
 const defaults = { ammo: 180, parts: 6, med: 6, fuel: 20, shells: 5, drones: 2, smoke: 5 }
 function dispatchLabel(p) {
+  if (p.construction) return '现场构筑 · 工单 ' + p.construction.length + ' 项'
   if (p.policy) {
     const { sequence, modes, doctrine, reserve, sop } = p.policy
     const name = {
@@ -213,6 +215,8 @@ function dispatchLabel(p) {
 const initSide = (f) => [f(0), f(1)]
 export class Sim {
   constructor({
+    redKit = 'standard',
+    blueKit = 'standard',
     redForce = 'field',
     blueForce = 'ridge',
     difficulty = 'training',
@@ -237,6 +241,7 @@ export class Sim {
     morale = 0.9,
   } = {}) {
     this.forces = [redForce, blueForce]
+    this.packs = redKit === 'ammo' || blueKit === 'ammo'
     this.seed = seed >>> 0
     this.rand = this.seed
     this.stage = stage
@@ -311,6 +316,8 @@ export class Sim {
       jams: 0,
       rushHits: 0,
       grenades: 0,
+      plateHits: 0,
+      sharedAmmo: 0,
       kills: 0,
     }))
     this.command = initSide(() => ({
@@ -367,6 +374,7 @@ export class Sim {
         u.morale = s ? 0.83 : clamp(morale, 0.3, 1)
         u.training = s ? rival.training + stage * 0.04 : 1 + experience * 0.18
         equip(u, this.forces[s], t[8])
+        issueKit(this, u, s ? blueKit : redKit)
         if (role === 'hq') u.hp = s ? 100 : Math.max(18, hqHealth * 100)
         if (role === 'apc') {
           u.hp = s ? Math.min(100, rival.armor + stage * 14) : Math.max(5, armor * 100)
@@ -541,6 +549,7 @@ export class Sim {
     return true
   }
   resetRoute(u) {
+    if (u.handoff || u.receiving) stopHandoff(this, u, '任务路线改变')
     Object.assign(u, {
       path: [],
       waypoint: null,
@@ -808,7 +817,8 @@ export class Sim {
         this.command[s].pressure = true
         if (this.staff[s].operations) this.staff[s].operations.liveFront = this.staff[s].operations.front
       }
-      if (p.policy) setPolicy(this, s, p.policy)
+      if (p.construction) submitWorks(this, s, p.construction)
+      else if (p.policy) setPolicy(this, s, p.policy)
       else if (p.plan) this.applyPlan(p.plan, s)
       else this.redirect(p, s)
       this.log(s, '已确认 · ' + q.text + ' / 延迟 ' + (this.t - q.sent).toFixed(1) + ' 秒', 1)
@@ -1138,7 +1148,7 @@ export class Sim {
   smoke(u, p) {
     return startSmoke(this, u, p)
   }
-  hit(u, damage, attacker = null, melee = false) {
+  hit(u, damage, attacker = null, melee = false, smallArms = false) {
     if (!live(u) || u.transit) return
     const s = u.side
     if (u.shiftWatch?.failed && this.t <= u.shiftWatch.until && d(u, u.shiftWatch) < 2.1) {
@@ -1153,7 +1163,8 @@ export class Sim {
       )
       u.shiftWatch = null
     }
-    const casualty = memberHit(this, u, damage, attacker)
+    if (u.handoff || u.receiving) stopHandoff(this, u, '交接时中弹')
+    const casualty = memberHit(this, u, damage, attacker, smallArms)
     u.hp = casualty ? casualty.hp : u.hp - damage
     u.lastHit = this.t
     u.morale = clamp(u.morale - B.morale.hit * 0.01)
@@ -1718,6 +1729,8 @@ export class Sim {
           (vehicle(t) ? (w === 'armor' ? 0.64 : 0.09) : 1) *
           (0.83 + this.rng() * 0.35),
         u,
+        false,
+        w !== 'armor' && u.ammoType !== '穿甲',
       )
     return true
   }
@@ -2146,6 +2159,7 @@ export class Sim {
     u.firing = this.t < u.flash
     u.posture = 'idle'
     const enemy = closeEnemy(this, u)
+    if (enemy && (u.handoff || u.receiving)) stopHandoff(this, u, '近敌逼近')
     if (enemy && u.service) suspendForContact(this, u)
     tickAction(this, u, dt)
     const close = enemy && live(enemy) && defend(this, u, enemy)
@@ -2154,7 +2168,8 @@ export class Sim {
     const busy =
       enemy || (locked(u) && !u.action?.passive) || u.firing
         ? false
-        : (canServe && (workIntent(this, u, dt) || runNodeWork(this, u, dt) || runWork(this, u, dt))) ||
+        : u.action?.id === 'handoff' ||
+          (canServe && (workIntent(this, u, dt) || runNodeWork(this, u, dt) || runWork(this, u, dt))) ||
           (u.role === 'supply'
             ? canServe && resupply(this, u, dt)
             : eligible &&
@@ -2291,6 +2306,7 @@ export class Sim {
         !forced &&
         !!linked &&
         (this.stats[0].deliveries > 0 || this.stats[0].evacuated > 0 || linked >= 2)
+      if (this.packs) returnPacks(this)
       this.result = { win, partial, reason: partial ? '部分成功 · ' + reason + ' · 可带队继续' : reason }
       for (const b of this.staff)
         for (const h of b.history) if (h.before && !h.after) h.after = snapshot(this, b.side)
@@ -2318,6 +2334,7 @@ export class Sim {
       }
     }
     this.salvos()
+    if (this.packs) updateHandoffs(this)
     // Rotate the first side each tick so a fixed role in the deployment list has no initiative privilege.
     const start = this.tick % this.units.length
     for (let i = 0; i < this.units.length; i++) {

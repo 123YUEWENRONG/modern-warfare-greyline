@@ -14,7 +14,7 @@ for (const theater of ['village', 'river', 'quarry']) {
     assert.equal(s.map.theater, theater)
     assert.deepEqual(c.resources, s.resources[0])
     while (!s.result && s.tick <= s.limit * 10) s.step()
-    if (theater === 'river' && !s.result?.win) {
+    if (['river', 'quarry'].includes(theater) && !s.result?.win) {
       assert.equal(s.result?.partial, true)
       assert.equal(s.t, s.limit)
       assert.ok(s.network[0].online.length >= 2)

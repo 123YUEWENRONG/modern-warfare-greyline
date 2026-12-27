@@ -1,10 +1,11 @@
+import { width as mapWidth, depth as mapDepth } from './frontier.js'
 import { friendly, hostile, paperColors } from './factions.js'
 // Tactical chart. The map layer is rasterized only when its geometry or viewport changes.
 // All overlays use the same full-extent world projection as click-to-focus in the HUD.
 const W = 550,
   H = 340,
-  WIDTH = 164,
-  DEPTH = 110,
+  WIDTH = mapWidth,
+  DEPTH = mapDepth,
   TAU = 2 * Math.PI
 const X = (x) => (x / WIDTH + 0.5) * W,
   Y = (z) => (z / DEPTH + 0.5) * H
@@ -364,7 +365,7 @@ function drawBase(c, map, mode) {
         for (let k = 0; k < Math.max(a, b); k += 2.1)
           box(x + rnd() * a - 1, y + rnd() * b - 1, 2, 2, paper ? '#6d664c7f' : '#b4a68b7f')
     } else if (o.kind === 'bench') {
-      box(x + 2.4, y + 2.4, a, b, '#110b0859')
+      box(x + 2.4, y + 2.4, a, b, '#mapDepthb0859')
       const bevel = Math.min(a * 0.2, b * 0.2, 3.4)
       for (let i = 0; i < 3; i++) {
         const w = Math.min(a, b) * i * 0.11
@@ -480,8 +481,7 @@ function drawBase(c, map, mode) {
       gridColor,
       0.72,
     )
-  for (const { a, b } of map.tunnels || [])
-    for (const v of [a, b]) disc(X(v.x), Y(v.z), 4.3, '#182627', '#96ead3', 1.7)
+
   if (mini) return
   for (let i = 1; i < cols; i++) {
     text(String(i + 31), (i * W) / cols, 9, dim, 8, 500, 'center', null, true)
@@ -533,7 +533,7 @@ function drawBase(c, map, mode) {
 function drawBrief(c, sim) {
   const { box, disc, text, path, diamond } = ink(c)
   const port = sim.map.theater === 'river',
-    base = X(sim.bases?.[0]?.x ?? (port ? -62 : -47)),
+    base = X(sim.bases?.[0]?.x ?? (port ? -76 : -66)),
     dark = '#152325'
   const sites = objectives(sim)
   // Estimates of territorial control on the static briefing. Individual
@@ -688,7 +688,7 @@ function drawMini(c, sim, data, bg) {
     f.fillRect(0, 0, 2 * WIDTH, 2 * DEPTH)
     f.globalCompositeOperation = 'destination-out'
     for (const u of sim.units || []) {
-      if (u.side || !u.n || u.disabled || u.wreck) continue
+      if (u.side || !u.n || u.disabled || u.wreck || u.transit) continue
       const r = (u.sight || (u.role === 'scout' ? 36 : u.role === 'hq' ? 16 : 23)) * 2,
         x = WIDTH + u.x * 2,
         y = DEPTH + u.z * 2
@@ -795,7 +795,9 @@ function drawReport(c, sim, data) {
     disc(a.x, a.y, 25, a.color + '1f', a.color, 1.3, [4, 3])
   }
   let label
-  const trails = [...(data.trails || [])].sort((a, b) => Number(a.id === selected) - Number(b.id === selected))
+  const trails = [...(data.trails || [])].sort(
+    (a, b) => Number(a.id === selected) - Number(b.id === selected),
+  )
   for (const tr of trails) {
     const pts = tr.path.filter((p) => (p.t ?? 0) <= limit).map((p) => [X(p.x), Y(p.z)])
     if (!pts.length) continue

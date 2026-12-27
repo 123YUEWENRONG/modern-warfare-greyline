@@ -1,3 +1,4 @@
+import { width as mapWidth, depth as mapDepth, halfX as edgeX, halfZ as edgeZ } from './frontier.js'
 import { friendly, hostile } from './factions.js'
 import { retargetGroups } from './nodes.js'
 import { WorksPlanner } from './worksPlanner.js'
@@ -318,7 +319,7 @@ export class Planner {
       edit.innerHTML = `<p>在地图上框选，选择上方编组，再点「编入」。也可逐队调整。</p>${units
         .map((u) => {
           const i = this.data.groups.findIndex((v) => v.ids.includes(u.id))
-          return `<label class="unitassign ${this.selection.has(u.id) ? 'picked' : ''}"><span><b>${u.name}</b> ${names[u.role]}${onFoot(u) ? ' · ' + u.n + '人' : ''}</span><select aria-label="${u.name}所属编组" data-unit="${u.id}" style="color:${teams[i]?.color || 'white'}">${teams.map((t, k) => `<option value="${k}" ${k === i ? 'selected' : ''}>${t.name}组</option>`).join('')}</select></label>`
+          return `<label class="unitassign ${this.selection.has(u.id) ? 'picked' : ''}"><span><b>${u.name}</b> ${u.tradeName || names[u.role]}${onFoot(u) ? ' · ' + u.n + '人' : ''}</span><select aria-label="${u.name}所属编组" data-unit="${u.id}" style="color:${teams[i]?.color || 'white'}">${teams.map((t, k) => `<option value="${k}" ${k === i ? 'selected' : ''}>${t.name}组</option>`).join('')}</select></label>`
         })
         .join('')}${bt('default', '重置全队编组及计划')}`
     } else {
@@ -331,7 +332,7 @@ export class Planner {
     <div class="psection">途经点　${g.route.length} / 8 <small id="plength"></small></div>
     <div class="pnodes">${g.route.map((p, i) => bt('remove/' + i, i + 1 + ' ' + icon('close', 12), false, 'title="移除 ' + xy(p) + '"')).join('') || '<p>直接前往目标，沿途自主避障。</p>'}</div>
     <div class="psection">${g.name}组成员 <small>${summary(active)}</small></div>
-    <div class="pcrew">${active.map((u) => '<span>' + u.name + ' · ' + names[u.role] + (onFoot(u) ? ' ' + u.n + '人' : '') + '</span>').join('') || '<p>暂无成员，请在「调整编组」中分配。</p>'}</div>
+    <div class="pcrew">${active.map((u) => '<span>' + u.name + ' · ' + (u.tradeName || names[u.role]) + (onFoot(u) ? ' ' + u.n + '人' : '') + '</span>').join('') || '<p>暂无成员，请在「调整编组」中分配。</p>'}</div>
     <p>医疗、工程与补给车按需前出，预备队按授权投入。</p>
     ${bt('restore', icon('reset', 14) + '撤销本次全部修改')}`
     }
@@ -354,7 +355,7 @@ export class Planner {
       const picked = units.filter((u) => this.selection.has(u.id))
       caption.innerHTML = `<b id="pselected" aria-live="polite">${picked.length ? '已选 ' + summary(picked) : '拖动框选，点按增减'}</b><span>${picked.map((u) => u.name).join('、') || '选择目标组后确认编入'}</span>${bt('assign', '编入' + g.name + '组', false, picked.length ? '' : 'disabled')}`
     } else {
-      caption.innerHTML = `<b>${g.name}组 · ${strength(active)} 人</b><span>${{ route: '点据点选目标，点空地或划线设路线', goal: '点击任意位置或据点，指定最终目标', start: '在西侧红色区域选择集结位置', pan: '拖动平移，双指或滚轮缩放' }[this.mode]}</span><small>164 × 110 m</small>`
+      caption.innerHTML = `<b>${g.name}组 · ${strength(active)} 人</b><span>${{ route: '点据点选目标，点空地或划线设路线', goal: '点击任意位置或据点，指定最终目标', start: '在西侧红色区域选择集结位置', pan: '拖动平移，双指或滚轮缩放' }[this.mode]}</span><small>264 × 176 m</small>`
     }
     this.canvas.setAttribute(
       'aria-label',
@@ -427,14 +428,14 @@ export class Planner {
     if (!box) return
     const w = box.clientWidth,
       h = box.clientHeight,
-      f = Math.min(w / 164, h / 110),
+      f = Math.min(w / mapWidth, h / mapDepth),
       ratio = Math.min(2, devicePixelRatio)
     this.width = w
     this.height = h
     this.factor = f
     if (!w || !h) return
-    this.base.style.width = 164 * f + 'px'
-    this.base.style.height = 110 * f + 'px'
+    this.base.style.width = mapWidth * f + 'px'
+    this.base.style.height = mapDepth * f + 'px'
     chart(this.base, 'plan', this.s)
     this.canvas.width = Math.round(w * ratio)
     this.canvas.height = Math.round(h * ratio)
@@ -466,14 +467,14 @@ export class Planner {
       f = this.f,
       c = this.ctx
     if (!w || !h || !c) return
-    const tx = Math.max(0, 82 * f - w / 2),
-      ty = Math.max(0, 55 * f - h / 2)
+    const tx = Math.max(0, edgeX * f - w / 2),
+      ty = Math.max(0, edgeZ * f - h / 2)
     this.dx = limit(this.dx, -tx, tx)
     this.dy = limit(this.dy, -ty, ty)
-    const top = this.screen({ x: -82, z: -55 }),
+    const top = this.screen({ x: -edgeX, z: -edgeZ }),
       small = w < 560
     c.clearRect(0, 0, w, h)
-    c.drawImage(this.base, top.x, top.y, 164 * f, 110 * f)
+    c.drawImage(this.base, top.x, top.y, mapWidth * f, mapDepth * f)
     c.lineJoin = 'round'
     c.lineCap = 'round'
     const line = (ps, col, size, dash = []) => {
@@ -598,7 +599,8 @@ export class Planner {
         )
     }
     if (this.tab === 'works') {
-      for (const [i, path] of this.paths.entries()) for (const u of path.pts) dot(u, 3, friendly, '#31161c', 1)
+      for (const [i, path] of this.paths.entries())
+        for (const u of path.pts) dot(u, 3, friendly, '#31161c', 1)
     }
     this.builder.draw(line, dot, text)
     if (this.tab === 'works') return
@@ -640,7 +642,7 @@ export class Planner {
       const r = el.getBoundingClientRect()
       return { x: e.clientX - r.left, y: e.clientY - r.top }
     }
-    const inside = (p) => Math.abs(p.x) <= 82 && Math.abs(p.z) <= 55
+    const inside = (p) => Math.abs(p.x) <= edgeX && Math.abs(p.z) <= edgeZ
     const zone = this.s.zones[0]
     const touches = new Map()
     const pinch = () => {

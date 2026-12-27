@@ -1,3 +1,5 @@
+import { wear } from './formations.js'
+import { width as mapWidth, halfX as edgeX, halfZ as edgeZ } from './frontier.js'
 import { memberFire, memberSight } from './individuals.js'
 // Tactical actions share the fixed simulation clock. An animation can show a
 // pending action, but only a completed action may change weapon or radio state.
@@ -181,7 +183,8 @@ export function tickAction(s, u, dt) {
           )
         } else {
           u.state = cards[id].name
-          u.reason = (u.observer && u.observer !== u.name ? u.observer + '引导' : '目视接触') + ' · 敌' + t.name
+          u.reason =
+            (u.observer && u.observer !== u.name ? u.observer + '引导' : '目视接触') + ' · 敌' + t.name
         }
       }
   }
@@ -275,17 +278,16 @@ export function fired(s, u, t, shot) {
   u.heat += mode === 'long' ? 0.36 : mode === 'short' ? 0.17 : 0.09
   leave(s, u, 'casing')
   if (!vehicle(u) && u.ammo) {
-    const surface = s.nav.surface[(55 + Math.round(u.z)) * 165 + 82 + Math.round(u.x)]
-    const risk =
-      0.011 +
-      0.013 * s.weather.wet +
-      (surface === 2 ? 0.03 : 0) +
-      0.027 * u.fatigue +
-      0.012 * u.heat +
-      0.014 * (1 - u.training)
-    // Independent deterministic wear stream, unaffected by renderer and UI.
-    const sample = ((Math.imul(u.id * 137 + s.seed + u.volley * 991, 2654435761) >>> 0) % 10000) / 10000
+    const surface = s.nav.surface[(edgeZ + Math.round(u.z)) * (mapWidth + 1) + edgeX + Math.round(u.x)]
+    const risk = wear(u, s.weather.wet, surface === 2)
+    // Volley zero is a real shot. Keep the wear stream separate from hit rolls.
+    const index = u.wearIndex ?? 0
+    u.wearIndex = index + 1
+    let h = Math.imul(u.id * 137 + s.seed + index * 991, 2654435761)
+    h = Math.imul(h ^ (h >>> 16), 0x7feb352d)
+    const sample = ((h ^ (h >>> 15)) >>> 0) / 4294967296
     if (sample < risk) {
+      if (s.stats?.[u.side]) s.stats[u.side].jams = (s.stats[u.side].jams || 0) + 1
       u.jammed = true
       u.faultChain = shot.chain
       u.nextPlan = 0
@@ -407,7 +409,11 @@ export function posture(s, u, move) {
     if (u.suppression > 0.68) id = 'lowCrawl'
     else if (trench) id = 'trench'
     else if (
-      (u.task === 'seek' || u.task === 'rally' || u.task === 'retreat' || u.reloadAt || mode === 'withdraw') &&
+      (u.task === 'seek' ||
+        u.task === 'rally' ||
+        u.task === 'retreat' ||
+        u.reloadAt ||
+        mode === 'withdraw') &&
       (u.seen.length || s.t - u.lastHit < 5)
     )
       id = 'reverse'
@@ -506,7 +512,7 @@ export function feintFire(s, u) {
     p = t.point
   const dir = dist(u, p) < 3 ? (u.side ? -1 : 1) : 0
   const aim = dir ? { x: u.x + dir * 7, z: u.z } : pos(p)
-  if (Math.abs(aim.x) > 81 || !clean(s, u, aim)) return false
+  if (Math.abs(aim.x) > edgeX - 1 || !clean(s, u, aim)) return false
   return work(s, u, 'short', '佯攻牵制 · 检查射界', { feint: true, point: aim, chain: t.chain })
 }
 function completeFeint(s, u, a) {

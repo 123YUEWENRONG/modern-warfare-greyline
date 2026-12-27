@@ -1,3 +1,4 @@
+import { halfX as edgeX, halfZ as edgeZ } from './frontier.js'
 import { applyReads, posture, protection, thresholds } from './initiative.js'
 // The planner consumes a copy of its own radio picture. No access to the
 // opposing roster, plans, attention, queue, storage or unobserved traces.
@@ -41,7 +42,7 @@ const ready = (u, s) =>
   u.fatigue < 0.76 &&
   u.ammo >= 3 &&
   !(u.departure > s.t)
-const goal = (p) => ({ x: limit(p.x, -78, 78), z: limit(p.z, -49, 49) })
+const goal = (p) => ({ x: limit(p.x, 4 - edgeX, edgeX - 4), z: limit(p.z, 6 - edgeZ, edgeZ - 6) })
 export function memory() {
   return {
     sites: {},
@@ -63,7 +64,8 @@ export function memory() {
 export function serviceValue(s, i, e) {
   if (!e || e.disabled || e.confidence < 0.46 || s.t - e.time > 7) return 0
   const base = value[e.role] || 0
-  const work = e.activity === '工程' || e.activity === '转运' || e.activity === '接应' || e.activity === '中继'
+  const work =
+    e.activity === '工程' || e.activity === '转运' || e.activity === '接应' || e.activity === '中继'
   const watch = e.activity === '警戒'
   const repeat = s.staff[i].knowledge?.seen[e.id]?.visits || 0
   return (base + (work ? 3 : watch ? 2.5 : 0) + (base ? Math.min(2, repeat * 0.45) : 0)) * e.confidence
@@ -360,9 +362,20 @@ export function opposing(s, i = 1) {
     m = (b.operations ??= memory()),
     now = s.t
   if (now < m.next || s.orders[i].mission === 'withdraw') return
-  const profile = tempo[s.scenario.difficulty],
+  const profile = { ...tempo[s.scenario.difficulty] },
+    branch = s.forces?.[i],
     cmd = s.command[i]
   const units = s.units.filter((u) => u.side === i && living(u))
+  if (branch === 'guard') {
+    profile.commit *= 1.2
+    profile.reserve += 0.55
+    profile.initiative *= 0.89
+  }
+  if (branch === 'coast') {
+    profile.commit *= 0.84
+    profile.reserve -= 0.32
+    profile.initiative *= 1.06
+  }
   const frame = picture(s, i, units)
   m.next = now + 1
   if (frame.link < 0.24 || cmd.morale < 0.32) {
@@ -585,12 +598,21 @@ export function opposing(s, i = 1) {
         (kind !== 'feint' || ['scout', 'rifle', 'reserve', 'mg'].includes(v.role)) &&
         (kind !== 'probe' || ['rifle', 'scout', 'reserve', 'at'].includes(v.role)),
     )
+    const usable = (u) =>
+      kind === 'probe' &&
+      !m.limited &&
+      s.map.tunnels.some(
+        (t) =>
+          t.side === i && !t.busy && !t.closed && d(t.a, u) < 18 && d(t.b, site.aim) + 7 < d(t.a, site.aim),
+      )
     const merit = (u) =>
-      d(u, site.aim) +
+      d(u, site.aim) -
+      (usable(u) ? 23 : 0) +
       u.fatigue * 17 +
       u.suppression * 12 -
       u.n * 1.4 -
-      (kind === 'probe' && u.role === 'scout' ? 8 : 0) -
+      (kind === 'probe' && u.role === 'scout' ? (branch === 'ridge' ? 14 : 8) : 0) -
+      (kind === 'move' && u.trade === 'assault' ? 6 : 0) -
       (kind === 'move' && u.role === 'apc' ? 9 : 0)
     const u = candidate.sort((a, b) => merit(a) - merit(b))[0]
     if (!u) return
@@ -612,7 +634,11 @@ export function opposing(s, i = 1) {
       frame.reports.some((v) => v.confidence > 0.64 && d(v, aim) < 13)
     const extra =
       kind === 'probe' || (kind === 'move' && site.bypass)
-        ? { approach: 'cover', screen: !m.limited && s.resources[i].smoke > 0, prepare: !!prepare }
+        ? {
+            approach: usable(u) ? 'tunnel' : 'cover',
+            screen: !m.limited && s.resources[i].smoke > 0,
+            prepare: !!prepare,
+          }
         : prepare
           ? { prepare: true }
           : {}
@@ -665,7 +691,8 @@ export function opposing(s, i = 1) {
     [spare, second, flank, main].find(
       (p) => !busyCodes.includes(p.code) && !assignments.some((a) => a.code === p.code),
     ) || spare
-  const scouting = priority || flank.weak || flank.clue > 0.8 || main.guards > 1.5 || m.failed[flank.code] > now
+  const scouting =
+    priority || flank.weak || flank.clue > 0.8 || main.guards > 1.5 || m.failed[flank.code] > now
   if (
     (!job('feint') && !job('probe')) ||
     !engaged.some(
@@ -682,7 +709,13 @@ export function opposing(s, i = 1) {
   }
   if (!m.limited && room > 0 && profile.third && money > 25 && frame.link > 0.4) {
     const hq = free.find((v) => v.role === 'hq' && v.deployed)
-    if (hq && s.scenario.difficulty === 'hard' && concentrated && b.batteries > 0.42 && now >= (m.jamAt || 0)) {
+    if (
+      hq &&
+      s.scenario.difficulty === 'hard' &&
+      concentrated &&
+      b.batteries > 0.42 &&
+      now >= (m.jamAt || 0)
+    ) {
       orderTeam(s, i, hq, 'jam', busy, [], 15, '电台活动集中，干扰同步')
       m.jamAt = now + 46
     } else if (!job('feint') && (job('probe') || assignments.some((a) => a.kind === 'probe')))

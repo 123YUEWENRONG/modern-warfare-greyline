@@ -120,7 +120,7 @@ export const theaters = {
   },
   river: {
     name: '河湾工业带',
-    hint: '宽河分隔两岸，三座桥梁可供车辆通行。沿岸有仓库和集装箱，中央大桥、泵站与船坞都可直接进攻。',
+    hint: '宽河分隔两岸，五座桥梁可供车辆通行。沿岸有仓库和集装箱，中央大桥、泵站与船坞都可直接进攻。',
     points: ['北岸泵站', '南岸船坞', '中央大桥'],
   },
   quarry: {
@@ -151,7 +151,9 @@ export const select = (k, val, obj = plan[k][1]) =>
   k +
   '">' +
   Object.entries(obj)
-    .map(([key, v]) => '<option value="' + key + '" ' + (val == key ? 'selected' : '') + '>' + v + '</option>')
+    .map(
+      ([key, v]) => '<option value="' + key + '" ' + (val == key ? 'selected' : '') + '>' + v + '</option>',
+    )
     .join('') +
   '</select>'
 export const toggle = (k, v) => btn('switch/' + k, '<i></i>', 'switch ' + (v ? 'on' : ''), plan[k][0])

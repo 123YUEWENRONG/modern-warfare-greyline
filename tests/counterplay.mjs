@@ -1,40 +1,46 @@
-// Reproduce the comparison in STATUS.md. Run from the project root with
-// node tests/counterplay.mjs or add --all to include both other maps.
+// Compare starting rosters with the same seed and deployment.
 import { Sim } from '../src/sim.js'
 import { fresh } from '../src/campaign.js'
 
-function run(theater, difficulty, intervene = false) {
-  const s = new Sim({ ...fresh(337), scale: 'large', theater, difficulty })
+const cases = [
+  ['quarry', 'hard', 'ridge'],
+  ['quarry', 'hard', 'guard'],
+]
+if (process.argv.includes('--all'))
+  cases.push(
+    ['village', 'training', 'ridge'],
+    ['river', 'training', 'ridge'],
+    ['quarry', 'training', 'ridge'],
+    ['village', 'standard', 'coast'],
+    ['river', 'hard', 'field'],
+  )
+console.log(
+  '地图 | 难度 | 蓝方 | 时长 | 多线秒数 | 佯攻任务 | 佯攻耗弹 | 射击 | 卡壳 | 冲锋中弹 | 榴弹 | 地道 | 红方结果',
+)
+for (const [theater, difficulty, blueForce] of cases) {
+  const s = new Sim({ ...fresh(337), theater, scale: 'large', difficulty, blueForce })
   s.deploy(structuredClone(s.plans[0]))
-  const scout = s.units.find((u) => !u.side && u.role === 'scout')
-  if (intervene) {
-    s.order({
-      directive: {
-        uid: scout.id,
-        kind: 'probe',
-        route: [{ x: 1, z: -15 }],
-        approach: 'tunnel',
-        screen: true,
-        seconds: 60,
-      },
-    })
-  }
-  while (!s.result && s.tick < 4200) {
+  while (!s.result && s.t < s.limit) {
     s.step()
     s.effects.length = 0
   }
   const { ticks, chains, rounds } = s.staff[1].pressureStats
+  const sum = (k) => s.stats.reduce((n, v) => n + v[k], 0)
   console.log(
-    [theater, difficulty, intervene ? '一次改令' : '默认', s.t, ticks / 10, chains, rounds, s.result.reason].join(' | '),
+    [
+      theater,
+      difficulty,
+      blueForce,
+      s.t,
+      ticks / 10,
+      chains,
+      rounds,
+      sum('shots'),
+      sum('jams'),
+      sum('rushHits'),
+      sum('grenades'),
+      s.map.tunnels.length,
+      s.result?.reason,
+    ].join(' | '),
   )
-  if (intervene)
-    for (const e of s.staff[0].history.filter((e) => e.uid === scout.id && e.t <= 40))
-      console.log(' ', e.t, e.title, e.reason)
-}
-console.log('地图 | 难度 | 红方 | 时长 | 多线秒数 | 佯攻开火任务 | 耗弹 | 红方结果')
-run('quarry', 'hard')
-run('quarry', 'hard', true)
-if (process.argv.includes('--all')) {
-  for (const theater of ['quarry', 'village', 'river']) run(theater, 'training')
-  for (const theater of ['village', 'river']) run(theater, 'hard')
 }

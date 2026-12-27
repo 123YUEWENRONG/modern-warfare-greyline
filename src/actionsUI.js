@@ -1,3 +1,4 @@
+import { width as mapWidth, depth as mapDepth } from './frontier.js'
 // All views read snapshots of recorded decisions. Opening a panel never advances
 // the simulation or gives units or the player access to unconfirmed reports.
 import { $, btn, ib, icon, clock, pct, names, meter, setHTML } from './ui.js'
@@ -110,7 +111,10 @@ export function actionTicker(s, logs, layer) {
   for (let i = events.length - 1; i >= 0 && remaining; i--) {
     const e = events[i]
     if (s.t - e.t > 8) break
-    if (e.side !== 0 || (!['interrupt', 'fail', 'degrade', 'counter'].includes(e.kind) && layer !== 'actions'))
+    if (
+      e.side !== 0 ||
+      (!['interrupt', 'fail', 'degrade', 'counter'].includes(e.kind) && layer !== 'actions')
+    )
       continue
     out.push({
       t: e.t,
@@ -169,7 +173,7 @@ export function updateReportActivity(r) {
       c = cv.getContext('2d')
     c.save()
     c.scale(cv.width / 550, cv.height / 340)
-    c.translate((0.5 + e.x / 164) * 550, (0.5 + e.z / 110) * 340)
+    c.translate((0.5 + e.x / mapWidth) * 550, (0.5 + e.z / mapDepth) * 340)
     c.beginPath()
     c.arc(0, 0, 12, 0, Math.PI * 2)
     c.strokeStyle = '#faf0ce'
@@ -426,7 +430,9 @@ export function openInspector(app, uid = 0) {
         button(
           'cat/' + key,
           label +
-            (key === 'stop' ? '<sup>' + filter.filter((a) => kinds.includes(a.e.kind)).length + '</sup>' : ''),
+            (key === 'stop'
+              ? '<sup>' + filter.filter((a) => kinds.includes(a.e.kind)).length + '</sup>'
+              : ''),
           cat === key ? 'ax-on' : '',
         ),
       )

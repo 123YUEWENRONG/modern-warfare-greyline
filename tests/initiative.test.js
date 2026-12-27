@@ -163,7 +163,8 @@ for (const i of [0, 1]) {
   test('地道从洞口进入、持续步行、途中失联且不射击，走完才回到地面 · ' + i, () => {
     const s = setup(),
       u = get(s, 'rifle', i),
-      c = s.map.tunnels[1]
+      c = { id: 1, side: i, a: { x: -27, z: 14 }, b: { x: -6.8, z: 14 } }
+    s.map.tunnels.push(c)
     const [from, to] = i ? [c.b, c.a] : [c.a, c.b]
     Object.assign(u, point(from))
     const via = infiltration(s, u, to, 'tunnel')

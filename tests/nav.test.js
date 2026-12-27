@@ -88,7 +88,7 @@ test('阻断后原地待机，墙体破坏后恢复任务，途中绕过新增�
   assert(distance(u, goal) < 0.1)
 })
 test('步兵可通过窄巷，装甲与拖车在相同边界约束下不可通过', () => {
-  const s = sandbox({ obstacles: [wall(0, -30, 2, 57), wall(0, 30, 2, 57)] })
+  const s = sandbox({ obstacles: [wall(0, -46, 2, 89), wall(0, 46, 2, 89)] })
   const a = point(-8, 0),
     b = point(8, 0)
   assert(s.nav.clear(a, b, 0.33))

@@ -1,6 +1,10 @@
+import { expand } from './frontier.js'
 import { quarry } from './quarry.js'
 // Metres, x east and z south. Shared between the renderer and the offline simulation.
 export function makeMap(stage = 0, theater = 'village') {
+  return expand(coreMap(stage, theater))
+}
+function coreMap(stage, theater) {
   if (theater === 'quarry') return quarry(stage)
   const obstacles = [],
     craters = [],
@@ -102,8 +106,8 @@ export function makeMap(stage = 0, theater = 'village') {
       mud,
       bridges,
       sites: [
-        [20, -27, '北岸泵站'],
-        [23, 27, '南岸船坞'],
+        [20, -65, '北岸泵站'],
+        [23, 65, '南岸船坞'],
         [0, 0, '中央大桥'],
       ],
       roads: [

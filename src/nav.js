@@ -1,8 +1,9 @@
+import { halfX as edgeX, halfZ as edgeZ } from './frontier.js'
 // Metric tactical routing. The simulation supplies a strategic destination for
 // each formation. The graph is shared, but every side owns its own observation
 // and traffic fields. No wall clock, view state or random stream is consulted.
-const X = 82,
-  Z = 55,
+const X = edgeX,
+  Z = edgeZ,
   W = 2 * X + 1,
   H = 2 * Z + 1,
   N = W * H,

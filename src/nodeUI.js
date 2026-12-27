@@ -1,3 +1,4 @@
+import { width as mapWidth, depth as mapDepth } from './frontier.js'
 // Inspect only the commander's network view. A draft never mutates orders,
 // unit positions or the simulated radio queue before the player confirms it.
 import { $, btn, clock, doc, icon, theaters } from './ui.js'
@@ -23,7 +24,7 @@ const escape = (s) =>
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
 const label = (o) => o.label || roles[o.code][1]
-const position = (o) => [100 * (0.5 + o.x / 164), 100 * (0.5 + o.z / 110)]
+const position = (o) => [100 * (0.5 + o.x / mapWidth), 100 * (0.5 + o.z / mapDepth)]
 const at = (o) => {
   const [x, y] = position(o)
   return 'left:' + x + '%;top:' + y + '%'

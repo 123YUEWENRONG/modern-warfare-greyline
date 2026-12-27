@@ -1,3 +1,4 @@
+import { halfX as edgeX, halfZ as edgeZ } from './frontier.js'
 import { readings, beginTest } from './initiative.js'
 import { configure, fireWindow, screen, enter } from './approach.js'
 // Buffered orders use simulation time only. The renderer never authorizes a shot.
@@ -50,7 +51,14 @@ export const actions = {
   ),
   diversion: spec('烟幕佯动', troopers, 'point', '投烟并留下假迹，然后脱离。消耗 1 烟幕。', 22),
   focus: spec('狙击 · 优先目标', 'sniper', 'contact', '只选近期报告，个人射界与交战规则仍有效。', 18),
-  drone: spec('无人机 · 优先目标', 'fpv', 'contact', '调整打击排序，仍要通过审批、库存与友军安全检查。', 22, 2),
+  drone: spec(
+    '无人机 · 优先目标',
+    'fpv',
+    'contact',
+    '调整打击排序，仍要通过审批、库存与友军安全检查。',
+    22,
+    2,
+  ),
   adjust: spec('迫击炮 · 修正', 'mortar', 'fire', '点报告附近的修正位置，最大偏移 6 米。仍需审批。', 18),
   supply: spec(
     '补给车 · 前送路线',
@@ -198,7 +206,8 @@ export function note(s, i, status, title, reason, result, u, chain, changes = fa
   const e = event(
     s,
     who,
-    { 拒绝: 'reject', 中断: 'interrupt', 确认: 'success', 延迟: 'degrade', 完成: 'success' }[status] || 'team',
+    { 拒绝: 'reject', 中断: 'interrupt', 确认: 'success', 延迟: 'degrade', 完成: 'success' }[status] ||
+      'team',
     status + ' · ' + title,
     reason,
     result,
@@ -300,7 +309,7 @@ export function allowed(s, u, d) {
     return '同时干预已达上限'
   if (
     d.route?.length > 8 ||
-    d.route?.some((p) => !p || !Number.isFinite(p.x + p.z) || Math.abs(p.x) > 82 || Math.abs(p.z) > 55)
+    d.route?.some((p) => !p || !Number.isFinite(p.x + p.z) || Math.abs(p.x) > edgeX || Math.abs(p.z) > edgeZ)
   )
     return '路线超出地图'
   if (['path', 'arc', 'point', 'fire'].includes(a.aim) && !d.route?.length) return '缺少地图位置'
@@ -358,7 +367,9 @@ export function subjects(s, u, kind) {
     case 'ally':
       return team.filter(living).sort((a, b) => Number(b.role === 'supply') - Number(a.role === 'supply'))
     case 'delivery':
-      return team.filter((v) => living(v) && v.maxAmmo).sort((a, b) => a.ammo / a.maxAmmo - b.ammo / b.maxAmmo)
+      return team
+        .filter((v) => living(v) && v.maxAmmo)
+        .sort((a, b) => a.ammo / a.maxAmmo - b.ammo / b.maxAmmo)
     case 'patient':
       return s.casualties.filter(
         (c) =>
@@ -741,7 +752,12 @@ function maintain(s, u, b, dt) {
         t.kind,
       ) ||
       (t.kind === 'diversion' && !t.smoked)
-    return endOrder(s, u, t.blocked || (incomplete ? '窗口结束，作业未确认完成' : '干预窗口结束'), !incomplete)
+    return endOrder(
+      s,
+      u,
+      t.blocked || (incomplete ? '窗口结束，作业未确认完成' : '干预窗口结束'),
+      !incomplete,
+    )
   }
   if (['smoke', 'diversion'].includes(t.kind) && !t.smoked && distance(u, t.point) <= 12) {
     if (!t.thrown && !s.resources[u.side].smoke) return endOrder(s, u, '烟幕耗尽', false)
@@ -872,7 +888,8 @@ export function transmit(s, q) {
   s.band[i] = Math.max(0, s.band[i] - q.slots)
   b.attention = Math.max(0, b.attention - q.cost)
   if (d) handleOrder(s, q)
-  else note(s, i, '下达', q.text, '通信确认', '耗时 ' + (s.t - q.sent).toFixed(1) + ' 秒', null, q.chain, true)
+  else
+    note(s, i, '下达', q.text, '通信确认', '耗时 ' + (s.t - q.sent).toFixed(1) + ' 秒', null, q.chain, true)
   return true
 }
 export { opposing } from './opposition.js'
@@ -902,7 +919,13 @@ export function steer(s, p) {
   const b = s.staff[0],
     u = s.units[b.direct - 1],
     t = u && current(s, u)
-  if (!u?.manual || !t?.assist || !Number.isFinite(p.x + p.z) || Math.abs(p.x) > 82 || Math.abs(p.z) > 55)
+  if (
+    !u?.manual ||
+    !t?.assist ||
+    !Number.isFinite(p.x + p.z) ||
+    Math.abs(p.x) > edgeX ||
+    Math.abs(p.z) > edgeZ
+  )
     return false
   if (s.t < t.adjustAt || b.attention < rules.adjustCost) return false
   const moving = ['retreat', 'move', 'tow', 'evacuate']

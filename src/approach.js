@@ -1,3 +1,4 @@
+import { halfX as edgeX, halfZ as edgeZ } from './frontier.js'
 // Shared L2 approach planner. Only terrain and the recipient's delivered marks
 // are available; the tunnel is a timed, single-track link, never a spawn.
 import { cancel } from './atoms.js'
@@ -20,7 +21,7 @@ export function infiltration(s, u, end, prefer = 'cover') {
   for (const offset of [-14, -8, -4, 4, 8, 14, 0]) {
     const a = Math.min(len * 0.55, 19)
     const p = n.free(
-      { x: bound(u.x + ux * a - uz * offset, 78), z: bound(u.z + uz * a + ux * offset, 49) },
+      { x: bound(u.x + ux * a - uz * offset, edgeX - 4), z: bound(u.z + uz * a + ux * offset, edgeZ - 6) },
       foot(u) ? 0.55 : 1.55,
       u.side,
     )
@@ -33,10 +34,21 @@ export function infiltration(s, u, end, prefer = 'cover') {
   }
   if (foot(u) && prefer !== 'surface')
     for (const tunnel of s.map.tunnels || []) {
+      if (tunnel.closed || tunnel.side !== u.side) continue
       for (const [a, b] of [
         [tunnel.a, tunnel.b],
         [tunnel.b, tunnel.a],
       ]) {
+        if (prefer === 'via-' + tunnel.id) {
+          if (d(b, end) <= d(a, end))
+            return {
+              cost: 0,
+              route: [pt(a), pt(b), pt(end)],
+              passage: tunnel.id,
+              label: tunnel.id + ' 号地道 · ' + (a === tunnel.a ? '正向' : '反向') + ' · 先到洞口',
+            }
+          continue
+        }
         if (d(b, end) + 2 >= d(a, end) || d(u, a) > d(u, b) + 3) continue
         const travel = d(u, a) + d(b, end) + d(a, b)
         if (travel > len + 23 && prefer !== 'tunnel') continue
@@ -170,13 +182,21 @@ export function enter(s, u, t, note) {
   )
     return
   if (u.action) cancel(s, u, '进入地道')
-  const tunnel = s.map.tunnels.find((v) => v.id === t.passage)
-  if (!tunnel) return
-  if (tunnel.busy) {
+  const tunnel = s.map.tunnels.find((v) => v.side === u.side && v.id === t.passage)
+  if (!tunnel || tunnel.closed || tunnel.busy) {
     t.route = t.route.slice(2)
     t.passage = null
     u.nextPlan = 0
-    note(s, u.side, '降级', u.name + ' · 洞口受阻', '单线通道无法进入', '转地面绕行', u, t.chain)
+    note(
+      s,
+      u.side,
+      '降级',
+      u.name + ' · 洞口受阻',
+      tunnel?.busy ? '通道正被使用' : '地道已损毁',
+      '转地面绕行',
+      u,
+      t.chain,
+    )
     return
   }
   const end = pt(t.route[1])
@@ -212,6 +232,15 @@ export function enter(s, u, t, note) {
 export function traverse(s, u, dt, note) {
   const q = u.transit
   if (!q) return false
+  const tunnel = s.map.tunnels.find((v) => v.side === u.side && v.id === q.id)
+  if ((!tunnel || tunnel.closed) && !q.back) {
+    q.back = true
+    q.end = q.from
+    q.from = pt(u)
+    q.seconds = Math.max(1, s.t - q.start)
+    q.start = s.t
+    note(s, u.side, '降级', u.name + ' · 洞口损毁', '停止穿行', '原路退回', u, q.chain)
+  }
   const k = Math.min(1, (s.t - q.start) / q.seconds)
   u.x = q.from.x + (q.end.x - q.from.x) * k
   u.z = q.from.z + (q.end.z - q.from.z) * k
@@ -220,8 +249,7 @@ export function traverse(s, u, dt, note) {
   for (const m of u.members || [])
     if (m.hp > 0) Object.assign(m, { ...pt(u), targetId: null, firing: false, seen: [] })
   if (k < 1) return true
-  const tunnel = s.map.tunnels.find((v) => v.id === q.id)
-  tunnel.busy = false
+  if (tunnel) tunnel.busy = false
   Object.assign(u, s.nav.free(q.end, 0.55, u.side))
   if (u.directive?.chain === q.chain) u.directive.idx = 2
   Object.assign(u, {
@@ -239,7 +267,7 @@ export function traverse(s, u, dt, note) {
     u.side,
     '机动',
     u.name + ' · 走出地道',
-    '到达 ' + q.id + ' 号出口',
+    q.back ? '原路返回入口' : '到达 ' + q.id + ' 号出口',
     '恢复本地观察，重新建立通信',
     u,
     q.chain,

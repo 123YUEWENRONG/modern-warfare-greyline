@@ -8,6 +8,8 @@ export function fresh(seed = 337) {
     stage: 0,
     theater: 'village',
     scale: 'standard',
+    redForce: 'field',
+    blueForce: 'ridge',
     sequence: 'ABC',
     difficulty: 'training',
     budget: 'normal',
@@ -124,7 +126,7 @@ export function after(c, s, debug) {
   copy.hqHealth = cap((hq?.hp || 0) / 100, 0.25)
   copy.strength = cap(
     c.strength -
-      (stats.killed + stats.wounded - 0.5 * stats.evacuated) / (c.scale === 'large' ? 52 : 28) +
+      (stats.killed + stats.wounded - 0.5 * stats.evacuated) / (c.scale === 'large' ? 61 : 37) +
       0.045,
     0.5,
   )

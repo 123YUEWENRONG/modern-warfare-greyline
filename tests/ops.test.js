@@ -81,7 +81,7 @@ test('排爆失败造成伤亡，封锁现场并留下标记，不上报排爆�
 })
 test('背负途中疲劳超限改为拖拽，保留伤员归属，移交后解除负重', () => {
   const { s, medic, step, until } = drill()
-  Object.assign(medic, { x: -30, z: 0 })
+  Object.assign(medic, { x: s.bases[0].x + 17, z: 0 })
   const patient = {
     x: medic.x,
     z: medic.z,
@@ -137,7 +137,7 @@ test('陷车时保持挂接，工兵消耗燃料解困，恢复牵引', () => {
 test('缴获空弹仓车辆必须确认身份，接车时重建武器并清除旧方情报', () => {
   const { s, eng, stock, until, step } = drill()
   const hull = s.units.find((v) => v.abandoned)
-  Object.assign(eng, { x: -45, z: 1 })
+  Object.assign(eng, { x: s.bases[0].x + 2, z: 1 })
   Object.assign(hull, {
     x: eng.x,
     z: eng.z,

@@ -1,3 +1,4 @@
+import { halfX as edgeX, halfZ as edgeZ } from './frontier.js'
 // Ground truth stays here. Neither map overlays nor requests receive a trace's
 // owner, true position, birth time or authenticity. A clue is a fallible
 // observation, never a new unit contact or permission to engage a target.
@@ -46,7 +47,10 @@ const chain = (id) => '迹' + id
 // A separate deterministic stream keeps sampling independent of combat rolls.
 function sample(s, id, observer, channel) {
   let x =
-    (s.seed || 1) ^ Math.imul(id, 0x9e3779b1) ^ Math.imul(observer, 0x632be5ab) ^ Math.imul(channel, 0x4e6d5f53)
+    (s.seed || 1) ^
+    Math.imul(id, 0x9e3779b1) ^
+    Math.imul(observer, 0x632be5ab) ^
+    Math.imul(channel, 0x4e6d5f53)
   x = Math.imul(x ^ (x >>> 16), 0x7feb352d)
   x = Math.imul(x ^ (x >>> 15), 0x846ca68b)
   return ((x ^ (x >>> 16)) >>> 0) / 4294967296
@@ -193,7 +197,13 @@ function recordActivity(s, u) {
       s.nav.nextHeat = -1
     }
   }
-  if (a?.noise >= 0.4 || a?.id === 'reload' || a?.id === 'jam' || a?.id === 'barrel' || a?.id === 'switchAmmo')
+  if (
+    a?.noise >= 0.4 ||
+    a?.id === 'reload' ||
+    a?.id === 'jam' ||
+    a?.id === 'barrel' ||
+    a?.id === 'switchAmmo'
+  )
     leave(s, u, 'noise')
   if (u.role === 'hq') {
     if (u.camouflaged) leave(s, u, 'net')
@@ -221,7 +231,8 @@ function read(s, u, t) {
   const d2 = (u.x - t.x) ** 2 + (u.z - t.z) ** 2
   if (d2 > range * range) return null
   const ew = s.command?.[u.side]?.ew
-  if (sensor === 'radio' && (!['hq', 'scout', 'fpv', 'engineer'].includes(u.role) || u.link < 0.24)) return null
+  if (sensor === 'radio' && (!['hq', 'scout', 'fpv', 'engineer'].includes(u.role) || u.link < 0.24))
+    return null
   const line =
     s.nav.los(u, t, t.kind === 'smoke' || sensor !== 'eye') ||
     (u.peeking && u.peekOrigin && s.nav.los(u.peekOrigin, t))
@@ -269,8 +280,8 @@ function read(s, u, t) {
   const angle = sample(s, t.id, u.id, 2) * Math.PI * 2
   const offset = (0.22 + 0.64 * sample(s, t.id, u.id, 3)) * error
   // No link to the emitter. Error is spatial, not a delayed exact track.
-  const x = limit(t.x + Math.cos(angle) * offset, -82, 82)
-  const z = limit(t.z + Math.sin(angle) * offset, -55, 55)
+  const x = limit(t.x + Math.cos(angle) * offset, -edgeX, edgeX)
+  const z = limit(t.z + Math.sin(angle) * offset, -edgeZ, edgeZ)
   return { id: t.id, kind, time: s.t, confidence: q, initial: q, x, z, error, source: u.name, close, reject }
 }
 function age(s, list) {
@@ -320,7 +331,8 @@ function share(s, u, c) {
   }
   const prev = list.find((a) => a.id === report.id)
   if (!remember(list, report, 20)) {
-    if (c.reject) event(s, u, 'trace', '识破假迹', '近距复核' + traceNames[c.kind], '未录入协同网', chain(c.id))
+    if (c.reject)
+      event(s, u, 'trace', '识破假迹', '近距复核' + traceNames[c.kind], '未录入协同网', chain(c.id))
     return true
   }
   const key = chain(c.id)
@@ -395,7 +407,8 @@ function observe(s, u) {
     if (prev && (prev.close || distance(t, u) > 3.15)) continue
     const c = read(s, u, t)
     if (!c || (prev && !c.close)) continue
-    if (!best || +c.close > +best.close || (c.close === best.close && c.confidence > best.confidence)) best = c
+    if (!best || +c.close > +best.close || (c.close === best.close && c.confidence > best.confidence))
+      best = c
   }
   if (best) {
     receipt.set(best.id, { close: best.close, until: s.t + 155 })

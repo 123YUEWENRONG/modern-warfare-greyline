@@ -77,7 +77,7 @@ for (const theater of ['village', 'river']) {
     const before = s.units.map(point),
       preview = s.preview(p)
     assert.deepEqual(s.units.map(point), before)
-    assert.equal(preview.length, 20)
+    assert.equal(preview.length, 24)
     for (const pos of preview) {
       assert(Math.abs(pos.x - zone.x) <= zone.w / 2)
       assert(Math.abs(pos.z - zone.z) <= zone.d / 2)

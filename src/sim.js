@@ -1,3 +1,4 @@
+import { faction, sections, equip, knowsRange, grenadier, crossingRisk } from './formations.js'
 import { explanation, updateReadings } from './initiative.js'
 import { traverse } from './approach.js'
 import { serviceValue } from './opposition.js'
@@ -201,7 +202,8 @@ function dispatchLabel(p) {
     : []
   if (p.group)
     ls.push(
-      teams.find((t) => t.key === p.group)?.name || { vanguard: '前锋', support: '支援', all: '全队' }[p.group],
+      teams.find((t) => t.key === p.group)?.name ||
+        { vanguard: '前锋', support: '支援', all: '全队' }[p.group],
     )
   if (p.window != null) ls.push(p.window ? '时限 ' + p.window + ' 秒' : '持续执行')
   for (const [k, v] of Object.entries(p))
@@ -211,6 +213,8 @@ function dispatchLabel(p) {
 const initSide = (f) => [f(0), f(1)]
 export class Sim {
   constructor({
+    redForce = 'field',
+    blueForce = 'ridge',
     difficulty = 'training',
     budget = 'normal',
     mission = 'normal',
@@ -232,6 +236,7 @@ export class Sim {
     hqHealth = 1,
     morale = 0.9,
   } = {}) {
+    this.forces = [redForce, blueForce]
     this.seed = seed >>> 0
     this.rand = this.seed
     this.stage = stage
@@ -241,7 +246,7 @@ export class Sim {
     this.theater = theater
     this.scale = scale
     this.prioritySequence = [...sequence].sort().join('') === 'ABC' ? sequence : 'ABC'
-    this.limit = 420
+    this.limit = 540
     this.secureTime = 0
     this.result = null
     this.map = makeMap(stage, theater)
@@ -276,9 +281,9 @@ export class Sim {
       enemy: 0,
     }))
     this.objective = this.objectives[0]
-    const span = river ? 62 : 47
+    const span = river ? 76 : 66
     this.bases = [P(-span, 0), P(span, 0)]
-    this.zones = initSide((s) => ({ x: -col(s) * (river ? 56 : 48), z: 0, w: river ? 38 : 44, d: 92 }))
+    this.zones = initSide((s) => ({ x: -col(s) * (river ? 78 : 73), z: 0, w: river ? 80 : 94, d: 156 }))
     this.doctrine = [doctrine, ['fortify', 'maneuver', 'fire'][stage]]
     this.intel = [[], []]
     this.queue = []
@@ -303,6 +308,9 @@ export class Sim {
       deliveredAmmo: 0,
       deliveredFuel: 0,
       shots: 0,
+      jams: 0,
+      rushHits: 0,
+      grenades: 0,
       kills: 0,
     }))
     this.command = initSide(() => ({
@@ -338,12 +346,12 @@ export class Sim {
     this.nav = new Nav(this)
     for (let s = 0; s < 2; s++) {
       const army = s ? clamp(rival.army + 0.08 * stage) : clamp(strength, 0.45, 1)
-      const roster = scale === 'large' ? units.concat(reinforcements) : units
+      const roster = (scale === 'large' ? units.concat(reinforcements) : units).concat(sections)
       for (const [i, t] of roster.entries()) {
         let [role, name, n, x, z, load, ammo, sight] = t
         let pos = P(-col(s) * (x + span - 47), z * col(s))
         // Active defenders cover all three sectors at the beginning. No unit is spawned on capture.
-        const post = s ? { 0: 1, 1: 2, 2: 0, 15: 1, 16: 2, 17: 0 }[i] : null
+        const post = s && !t[8] ? { 0: 1, 1: 2, 2: 0, 15: 1, 16: 2, 17: 0 }[i] : null
         if (post != null) {
           const site = this.objectives[post]
           pos = P(site.x + (i < 15 ? 5 : 7), site.z + (i < 15 ? -1.5 : 2))
@@ -358,6 +366,7 @@ export class Sim {
         u.origin = copy(p)
         u.morale = s ? 0.83 : clamp(morale, 0.3, 1)
         u.training = s ? rival.training + stage * 0.04 : 1 + experience * 0.18
+        equip(u, this.forces[s], t[8])
         if (role === 'hq') u.hp = s ? 100 : Math.max(18, hqHealth * 100)
         if (role === 'apc') {
           u.hp = s ? Math.min(100, rival.armor + stage * 14) : Math.max(5, armor * 100)
@@ -793,7 +802,8 @@ export class Sim {
               continue
             }
             u.defense = null
-            u.pressForward = (u.role === 'mg' || u.role === 'at') && u.ammo > 2 && u.morale > 0.44 && !u.resting
+            u.pressForward =
+              (u.role === 'mg' || u.role === 'at') && u.ammo > 2 && u.morale > 0.44 && !u.resting
           }
         this.command[s].pressure = true
         if (this.staff[s].operations) this.staff[s].operations.liveFront = this.staff[s].operations.front
@@ -879,7 +889,9 @@ export class Sim {
       friends = this.units.filter((u) => u.side === s && live(u)),
       hq = friends.find((u) => u.role === 'hq'),
       o = this.orders[s]
-    const contacts = this.units.filter((u) => !u.transit && u.side !== s && (live(u) || u.disabled || u.wreck))
+    const contacts = this.units.filter(
+      (u) => !u.transit && u.side !== s && (live(u) || u.disabled || u.wreck),
+    )
     this.intel[s] = this.intel[s].filter((e) => {
       e.confidence = clamp(e.initial - (this.t - e.time) * B.watch.decay)
       return e.confidence > 0.04 && this.t - e.time < B.watch.expiry
@@ -899,6 +911,23 @@ export class Sim {
     if (noisy !== cmd.ew) {
       cmd.ew = noisy
       this.log(s, noisy ? '出现电磁干扰 · 前移中继可改善链路' : '干扰衰减 · 恢复数据同步', noisy ? 1 : 0)
+    }
+    const booster = friends.find(
+      (v) =>
+        v.trade === 'signaller' &&
+        v.cellPower > 0 &&
+        !v.transit &&
+        !v.carry &&
+        !v.moving &&
+        v.suppression < 0.45 &&
+        v.link > 0.32 &&
+        !v.manual &&
+        !staff.quiet &&
+        hq,
+    )
+    if (booster) {
+      booster.cellPower = Math.max(0, booster.cellPower - 0.5)
+      if (this.tick % 40 === 0) leave(this, booster, 'radio')
     }
     const doctr = this.doctrine[s]
     for (const u of friends) {
@@ -934,11 +963,16 @@ export class Sim {
         )
       }
       u.link = clamp(
-        u.link + relayGain(this, u) - (u.manual ? 0 : staff.pressure * 0.18) - (staff.quiet ? 0.31 : 0),
+        u.link +
+          (booster && booster !== u && d(u, booster) < 25 && this.nav.los(u, booster, true) ? 0.12 : 0) +
+          relayGain(this, u) -
+          (u.manual ? 0 : staff.pressure * 0.18) -
+          (staff.quiet ? 0.31 : 0),
         0.08,
         1,
       )
-      if (staff.pressure > 0.38 && !u.directive) u.morale = clamp(u.morale - 0.002 * staff.pressure, 0.1, 0.99)
+      if (staff.pressure > 0.38 && !u.directive)
+        u.morale = clamp(u.morale - 0.002 * staff.pressure, 0.1, 0.99)
       strength += fighter(u) ? u.n : 0
       signal += u.link
       resolve += u.morale
@@ -956,7 +990,8 @@ export class Sim {
         )
           continue
         if (live(target)) u.seen.push(target.id)
-        if (u.manual || staff.quiet || u.link < B.link.sync || u.suppression > 0.83 || u.morale < 0.24) continue
+        if (u.manual || staff.quiet || u.link < B.link.sync || u.suppression > 0.83 || u.morale < 0.24)
+          continue
         broadcast = true
         const conf = clamp(0.86 + 0.2 * u.link - (0.24 * r) / range + (u.role === 'scout' ? 0.17 : 0))
         this.report(
@@ -1083,7 +1118,8 @@ export class Sim {
     updateReadings(this, s, friends, note)
     const solved = before.find(
       (w) =>
-        this.t - w.time < 1 && !staff.knowledge.audit.windows.some((a) => w.ref === a.ref && w.kind === a.kind),
+        this.t - w.time < 1 &&
+        !staff.knowledge.audit.windows.some((a) => w.ref === a.ref && w.kind === a.kind),
     )
     if (!s && solved && this.t >= (staff.lastAudit || 0)) {
       const v = solved.kind === 'patient' ? null : friends.find((u) => u.id === solved.id)
@@ -1182,7 +1218,11 @@ export class Sim {
                 : ''),
           )
       }
-      this.log(s, u.name + ' · ' + (dead ? '阵亡' : '负伤') + ' 1 人' + (!u.n ? '，编组失能' : ''), u.n ? 1 : 2)
+      this.log(
+        s,
+        u.name + ' · ' + (dead ? '阵亡' : '负伤') + ' 1 人' + (!u.n ? '，编组失能' : ''),
+        u.n ? 1 : 2,
+      )
       if (!u.n) {
         u.state = '失去战力'
         u.reason = '无可行动人员'
@@ -1196,10 +1236,11 @@ export class Sim {
   blast(p, origin, type) {
     const s = origin.side,
       fpv = type === 'fpv',
-      rocket = type === 'at',
+      grenade = type === 'gl',
+      rocket = type === 'at' || grenade,
       radius = fpv ? 3.2 : rocket ? 2.4 : 6
     this.fx('explosion', p, p, s)
-    damageService(this, p, radius)
+    if (!grenade) damageService(this, p, radius)
     if (!rocket) this.craters.push({ ...copy(p), r: fpv ? 1.05 : 1.7 })
     let count = 0
     for (const u of this.units) {
@@ -1207,7 +1248,8 @@ export class Sim {
       if (!live(u) || u.transit || r > radius) continue
       const cover = this.nav.cover(u, p),
         surface = (1 - cover * 0.53) * (this.nav.los(u, p, true) ? 1 : 0.3)
-      const damage = (fpv ? 88 : rocket ? 58 : 84) * (1 - (0.82 * r) / radius) * surface
+      const damage =
+        (grenade ? (vehicle(u) ? 7 : 61) : fpv ? 88 : rocket ? 58 : 84) * (1 - (0.82 * r) / radius) * surface
       u.suppression = clamp(u.suppression + 0.6 * surface)
       this.hit(u, damage, origin)
       if (
@@ -1225,11 +1267,11 @@ export class Sim {
         Math.max(0, Math.abs(p.z - a.z) - a.d / 2),
       )
       if (r > radius) continue
-      a.hp = Math.max(0, a.hp - (rocket ? 76 : 130) * (1 - r / radius))
+      a.hp = Math.max(0, a.hp - (grenade ? 15 : rocket ? 76 : 130) * (1 - r / radius))
       if (a.hp === 0) gap = true
     }
-    damageWorks(this, p, radius, rocket ? 76 : 130)
-    damageNodes(this, p, radius)
+    damageWorks(this, p, radius, grenade ? 15 : rocket ? 76 : 130)
+    if (!grenade) damageNodes(this, p, radius)
     if (!rocket)
       this.log(
         s,
@@ -1255,7 +1297,9 @@ export class Sim {
       .concat(this.staff[s].knowledge.posts)
       .filter(
         (e) =>
-          !e.disabled && this.t - e.time <= B.support.maxAge && e.confidence > (doct === 'fire' ? 0.53 : 0.64),
+          !e.disabled &&
+          this.t - e.time <= B.support.maxAge &&
+          e.confidence > (doct === 'fire' ? 0.53 : 0.64),
       )
     if (
       !sight.length ||
@@ -1312,7 +1356,7 @@ export class Sim {
         (high ? 4 : 1) +
         cluster * 2.2 +
         e.confidence * 3 -
-        d(e, o.goal) * 0.06
+        d(e, o.goal) * 0.035
       if (weight > best) {
         best = weight
         choice = { e, unit, type }
@@ -1349,6 +1393,7 @@ export class Sim {
       ',' +
       Math.round(e.z) +
       ')'
+    const ranged = type === 'mortar' && knowsRange(this, s, e)
     const manual = o.fire === 'manual'
     const q = {
       id: ++this.sequence,
@@ -1360,10 +1405,18 @@ export class Sim {
       chain: unit.correction?.chain || 'salvo-' + this.sequence,
       target: e.id,
       expires: this.t + 14,
-      ready: this.t + 0.9 + lag(this, s) + 2 * (1 - unit.link),
+      ready: this.t + (ranged ? 0.36 : 0.9) + lag(this, s) + 2 * (1 - unit.link),
       decision: manual ? null : true,
     }
-    event(this, unit, 'team', text, '提交火力申请', manual ? '等待指挥官决定' : '进入授权复核', q.chain)
+    event(
+      this,
+      unit,
+      'team',
+      text,
+      ranged ? '前沿观察组测距确认' : '提交火力申请',
+      manual ? '等待指挥官决定' : '进入授权复核',
+      q.chain,
+    )
     this.requests.push(q)
     if (serviceValue(this, s, e) > 0)
       note(
@@ -1397,7 +1450,12 @@ export class Sim {
         (e) => e.id === q.target && !e.disabled,
       )
       if (q.decision == null && o.fire === 'auto') q.decision = true
-      if (!q.recalled && q.decision !== false && q.expires > this.t && (q.decision == null || this.t < q.ready))
+      if (
+        !q.recalled &&
+        q.decision !== false &&
+        q.expires > this.t &&
+        (q.decision == null || this.t < q.ready)
+      )
         continue
       const point = q.correction || enemy || q,
         key = q.type === 'fpv' ? 'drones' : 'shells'
@@ -1444,7 +1502,8 @@ export class Sim {
       const corrected = q.type === 'mortar' && (q.correction || guidance(this, u, point))
       if (q.correction && current(this, u)?.kind === 'adjust' && u.directive.subject === q.id)
         u.directive.finished = '已按修正位置发射'
-      if (q.type === 'fpv' && current(this, u)?.subject === q.target) u.directive.finished = '已发射并移交制导'
+      if (q.type === 'fpv' && current(this, u)?.subject === q.target)
+        u.directive.finished = '已发射并移交制导'
       const spread = (q.type === 'fpv' ? 0.65 : corrected ? 1.3 : 2.7) * (1.6 - enemy.confidence)
       const p = P(point.x + (this.rng() - 0.5) * spread * 2, point.z + (this.rng() - 0.5) * spread * 2)
       this.fx(q.type, u, p, s)
@@ -1473,6 +1532,9 @@ export class Sim {
   weapon(u, t) {
     if (u.role === 'at' && vehicle(t)) return 'at'
     if (u.role === 'apc') return 'armor'
+    if (u.trade === 'assault') return 'carbine'
+    if (['rifle', 'reserve', 'at'].includes(u.role) || u.trade || (u.role === 'scout' && u.corps !== 'field'))
+      return faction(u.corps).rifle
     if (['scout', 'sniper', 'mg'].includes(u.role)) return u.role
     return fighter(u) || u.role === 'at' ? 'rifle' : 'pistol'
   }
@@ -1481,7 +1543,13 @@ export class Sim {
       o = this.orders[s]
     let enemy,
       score = -1
-    if (!u.ammo || u.carry || u.towId || u.suppression > 0.82 || (u.tier === '自保' && this.t - u.lastHit > 6))
+    if (
+      !u.ammo ||
+      u.carry ||
+      u.towId ||
+      u.suppression > 0.82 ||
+      (u.tier === '自保' && this.t - u.lastHit > 6)
+    )
       return null
     const marks = this.intel[s].filter((e) => !e.disabled && e.confidence > 0.68 && this.t - e.time < 1.2)
     const ids = new Set(u.seen)
@@ -1553,14 +1621,40 @@ export class Sim {
       u.nextFire = this.t + 0.45
       return false
     }
+    const cover = this.nav.cover(t, shooter)
+    const danger = crossingRisk(this, t, shooter, cover)
+    const gl = grenadier(this, u, t, r, cover)
+    const supportGun = w === 'mg' || w === 'sniper'
+    const cadence = !supportGun
+      ? 1
+      : u.corps === 'ridge'
+        ? 0.94
+        : u.corps === 'guard'
+          ? 1.16
+          : u.corps === 'coast'
+            ? 0.86
+            : 1
+    if (danger > 0.42 && this.t - (t.rushWarn ?? -10) > 5) {
+      t.rushWarn = this.t
+      event(
+        this,
+        t,
+        'counter',
+        '开阔地连续受火',
+        '高速推进，缺少有效遮挡',
+        '伤亡与压制风险升高 · 建议封烟或交替掩护',
+      )
+      this.log(t.side, t.name + ' · 暴露受火，考虑封烟或改线', 1)
+    }
     const chance = clamp(
       hit *
+        (1 + danger * 0.77) *
         (shot.id === 'single' ? 1.07 : shot.id === 'long' ? 0.92 : 1) *
         clamp(1 + (signature(t) - 1) * 0.42, 0.76, 1.15) *
         shooter.training *
         (0.76 + shooter.morale * 0.37) *
         (1.28 - (r / range) * 0.57) *
-        (1 - 0.61 * this.nav.cover(t, shooter)) *
+        (1 - 0.61 * cover) *
         (1 - 0.45 * shooter.suppression) *
         (1 - 0.25 * shooter.fatigue) *
         (o.roe === 'careful' ? 1.15 : 1) *
@@ -1572,6 +1666,7 @@ export class Sim {
     const landed = this.rng() < chance
     const at = w === 'at',
       heavy = at || w === 'armor' || w === 'mg'
+    if (landed && danger > 0.4) this.stats[t.side].rushHits++
     const p = landed ? copy(t) : P(t.x + (this.rng() - 0.5) * 6, t.z + (this.rng() - 0.5) * 6)
     u.yaw = Math.atan2(x, z)
     u.flash = this.t + (w === 'mg' ? 0.8 : 0.44)
@@ -1584,7 +1679,7 @@ export class Sim {
     this.stats[s].shots++
     u.nextFire =
       this.t +
-      wait *
+      (gl ? 4.2 : wait * cadence) *
         (0.86 + this.rng() * 0.4) *
         (1 + u.fatigue * 0.44 + u.suppression * 0.55) *
         (o.roe === 'careful' ? 1.25 : 1) *
@@ -1600,14 +1695,25 @@ export class Sim {
       u.shiftWatch = { ...copy(u), due: this.t + 4, until: this.t + 10, chain: shot.chain }
     t.suppression = clamp(
       t.suppression +
-        0.01 * supp * (shot.id === 'long' ? 1.35 : shot.id === 'single' ? 0.91 : 1) * (1 - t.cover * 0.54),
+        0.01 *
+          supp *
+          (1 + 0.75 * danger) *
+          (shot.id === 'long' ? 1.35 : shot.id === 'single' ? 0.91 : 1) *
+          (1 - t.cover * 0.54),
     )
     t.lastHit = this.t
-    if (at) this.blast(p, u, 'at')
+    if (gl) {
+      u.grenades--
+      this.stats[s].grenades++
+      event(this, u, 'action', '枪挂榴弹', '射界与友军间隔通过复核', '剩余 ' + u.grenades + ' 枚', shot.chain)
+      this.blast(p, u, 'gl')
+    } else if (at) this.blast(p, u, 'at')
     else if (landed)
       this.hit(
         t,
         damage *
+          (1 + 0.55 * danger) *
+          (supportGun ? 1 + (cadence - 1) * 0.82 : 1) *
           (u.ammoType === '穿甲' ? (vehicle(t) ? 1.1 : 0.75) : 1) *
           (vehicle(t) ? (w === 'armor' ? 0.64 : 0.09) : 1) *
           (0.83 + this.rng() * 0.35),
@@ -1638,7 +1744,9 @@ export class Sim {
           {
             group: 'all',
             mission: 'take',
-            goal: copy(this.objectives.find((p) => !this.network[s].online.includes(p.code)) || this.objective),
+            goal: copy(
+              this.objectives.find((p) => !this.network[s].online.includes(p.code)) || this.objective,
+            ),
             style: 'smoke',
           },
           s,
@@ -2089,7 +2197,10 @@ export class Sim {
       const factor = motionFactor(this, u)
       const move = wantsMove && factor > 0
       if (move) {
-        const boot = B.movement.pace * (u.style === 'assault' ? 1.18 : u.style === 'steady' ? 0.89 : 1)
+        const boot =
+          (u.paceFactor || 1) *
+          B.movement.pace *
+          (u.style === 'assault' ? 1.18 : u.style === 'steady' ? 0.89 : 1)
         const speed =
           (vehicle(u) ? B.movement.vehicle : boot) *
           (u.pace || 1) *
@@ -2112,6 +2223,14 @@ export class Sim {
     }
     if (u.action?.pose && !u.firing) u.posture = u.action.pose
     u.moving = d(before, u) > 0.001
+    const fast =
+      u.moving &&
+      d(before, u) > dt * 1.38 &&
+      u.cover < 0.38 &&
+      !u.carry &&
+      u.members &&
+      !['crawl', 'low', 'crouch'].includes(u.posture)
+    u.runOpen = clamp((u.runOpen || 0) + dt * (fast ? 1 : -1.45), 0, 2.8)
     if (u.moving || u.firing || u.carry) {
       u.peeking = false
       u.peekOrigin = null
@@ -2128,7 +2247,7 @@ export class Sim {
       u.yaw += Math.PI
     if (!busy) u.stuck = !u.moving && u.endpoint && d(u, u.endpoint) > 3 ? (u.stuck || 0) + dt : 0
     const base = d(this.bases[s], u) < 10
-    u.suppression = clamp(u.suppression - dt * (0.062 + 0.044 * u.cover))
+    u.suppression = clamp(u.suppression - dt * (u.steadyFactor || 1) * (0.062 + 0.044 * u.cover))
     u.fatigue = clamp(
       u.fatigue +
         dt * (u.action && !u.action.passive ? u.action.fatigue : 0) +

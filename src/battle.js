@@ -1,3 +1,4 @@
+import { width as mapWidth, depth as mapDepth, halfX as edgeX, halfZ as edgeZ } from './frontier.js'
 import { openStaff } from './staffUI.js'
 import { steer, actions, stopDirect, rules } from './command.js'
 import { openNodes, nodeStatus, tone } from './nodeUI.js'
@@ -381,7 +382,10 @@ export class Battle {
     }
     $('#map').onclick = (e) => {
       const r = e.target.getBoundingClientRect(),
-        p = { x: ((e.clientX - r.left) / r.width) * 164 - 82, z: ((e.clientY - r.top) / r.height) * 110 - 55 }
+        p = {
+          x: ((e.clientX - r.left) / r.width) * mapWidth - edgeX,
+          z: ((e.clientY - r.top) / r.height) * mapDepth - edgeZ,
+        }
       if (this.aim) this.setGoal(p)
       else w.moveTo = p
     }
@@ -390,7 +394,7 @@ export class Battle {
     return this.hits.find((q) => Math.abs(q.x - e.clientX) < 16 && Math.abs(q.y - e.clientY) < 14)
   }
   setGoal(p) {
-    if (Math.abs(p.x) > 82 || Math.abs(p.z) > 55) {
+    if (Math.abs(p.x) > edgeX || Math.abs(p.z) > edgeZ) {
       this.app.toast('请选择白色边界以内的地域')
       return
     }
@@ -541,7 +545,9 @@ export class Battle {
     if (!this.world.fog && this.intelId) u = s.units.find((t) => t.id === this.intelId)
     const close = ib('clear', 'close', '关闭详情')
     return u
-      ? `<div class="pair"><h3>${u.side ? '敌方 · ' : ''}${u.name}　<em>${names[u.role]}</em></h3>${close}</div>
+      ? `<div class="pair"><h3>${u.side ? '敌方 · ' : ''}${u.name}　<em>${u.tradeName || names[u.role]}</em></h3>${close}</div>
+  ${u.equipment ? '<p class="kit-line">' + u.equipment + (u.grenades != null ? ' · 剩余 ' + u.grenades + ' 枚' : '') + (u.cellPower != null ? ' · 电量 ' + Math.ceil(u.cellPower) + ' 秒' : '') + '</p>' : ''}
+  ${s.t - (u.rushWarn ?? -10) < 4 ? '<div class="danger">开阔地连续受火 · 改线或封烟</div>' : ''}
   ${!u.side ? unitReadout(s, u) : ''}
   ${!u.side && u.directive ? '<div class="amber">' + actions[u.directive.kind].name + ' · ' + (s.t < u.directive.start ? '等待 ' + Math.ceil(u.directive.start - s.t) : '余 ' + Math.ceil(u.directive.until - s.t)) + ' 秒</div>' : ''}
   <b class="${u.side ? 'other-force' : 'own-force'}">${u.state}　${u.n}/${u.maxN}</b>
@@ -567,7 +573,9 @@ export class Battle {
     const known = w.known.filter((e) => !e.disabled)
     if (!q.length && !this.aim && !this.collapsed && this.tab === 0) {
       const current =
-        this.selectedGroup === 'all' ? s.orders[0] : s.plans[0].groups.find((g) => g.key === this.selectedGroup)
+        this.selectedGroup === 'all'
+          ? s.orders[0]
+          : s.plans[0].groups.find((g) => g.key === this.selectedGroup)
       if (
         current &&
         (dist(current.goal, this.pending.goal) > 0.1 || current.mission !== this.pending.mission)
@@ -583,7 +591,8 @@ export class Battle {
     setHTML($('#elapsed'), clock(t))
     const b = s.staff[0],
       direct = s.units[b.direct - 1]
-    if ($('#sf-budget')) setHTML($('#sf-budget'), '注意力 ' + Math.floor(b.attention) + ' · 带宽 ' + s.band[0])
+    if ($('#sf-budget'))
+      setHTML($('#sf-budget'), '注意力 ' + Math.floor(b.attention) + ' · 带宽 ' + s.band[0])
     if ($('.m-staff'))
       $('.m-staff').classList.toggle(
         'sf-urgent',
@@ -654,7 +663,7 @@ export class Battle {
                 ' / ' +
                 u.name +
                 '</b><span>' +
-                names[u.role] +
+                (u.tradeName || names[u.role]) +
                 '</span><span>' +
                 activity(u) +
                 '</span>',

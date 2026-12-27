@@ -1,8 +1,9 @@
+import { halfX as edgeX, halfZ as edgeZ } from './frontier.js'
 // Metric tactical routing. The simulation supplies a strategic destination for
 // each formation. The graph is shared, but every side owns its own observation
 // and traffic fields. No wall clock, view state or random stream is consulted.
-const X = 82,
-  Z = 55,
+const X = edgeX,
+  Z = edgeZ,
   W = 2 * X + 1,
   H = 2 * Z + 1,
   N = W * H,
@@ -220,7 +221,7 @@ export class Nav {
           })
       }
       for (const u of s.units || []) {
-        if (u.side !== side || !u.n || u.disabled) continue
+        if (u.side !== side || !u.n || u.disabled || u.transit) continue
         disc(u, vehicle(u) ? 4.2 : 2.9, (i, d) => {
           traffic[i] += 1 - d
         })
@@ -345,6 +346,7 @@ export class Nav {
     }
   }
   los(a, b, ignoreSmoke = false) {
+    if (a.transit || b.transit) return false
     const x = a.x,
       z = a.z,
       v = b.x - x,
@@ -672,7 +674,7 @@ export class Nav {
     let bias = 0,
       yielding = 1
     for (const other of this.sim.units || []) {
-      if (other === u || !other.n || other.disabled || other.wreck) continue
+      if (other === u || other.transit || !other.n || other.disabled || other.wreck) continue
       const ex = other.x - u.x,
         ez = other.z - u.z
       const safe = (v ? 1.62 : 1.04) + (vehicle(other) ? 1.62 : 1.04)

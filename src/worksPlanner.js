@@ -147,7 +147,7 @@ export class WorksPlanner {
            .join('') ||
          '<p class="pw-empty">选择上方工事，在空地拖线或依次点两端。可在任意方向连续规划多段。</p>'
        }
-       <p>每段 3–14 米。加入计划后，点「${p.deploy ? '应用计划' : '下达指令'}」提交。施工需要队伍到场，遇险可能暂停。未完工撤单仅返还剩余材料。</p>`
+       <p>每段 ${spec.min}–${spec.max} 米。加入计划后，点「${p.deploy ? '应用计划' : '下达指令'}」提交。施工需要队伍到场，遇险可能暂停。未完工撤单仅返还剩余材料。</p>`
     p.canvas.setAttribute('aria-label', '施工图，拖动或点选两端确定位置和方向，双指缩放平移')
     $('#pcap').innerHTML =
       '<div id="pw-hint" aria-live="polite"></div>' + tool('clear', '清除') + tool('add', '加入计划')
@@ -174,7 +174,7 @@ export class WorksPlanner {
         ? '拖动平移 · 选工事继续绘制'
         : this.first
           ? '起点 ' + xy(this.first) + ' · 请点终点'
-          : '拖线或点两端 · 3–14 米'
+          : '拖线或点两端 · ' + workTypes[this.kind].min + '–' + workTypes[this.kind].max + ' 米'
     $('#pcap [data-tool="work/add"]').disabled = !test?.ok
     $('#pcap [data-tool="work/clear"]').disabled = !w && !this.first
   }
@@ -219,6 +219,10 @@ export class WorksPlanner {
       line(path, col + '75', width)
       line(path, col, selected ? 3 : 2, dash)
       if (selected) for (const endpoint of path) dot(endpoint, 5, col, '#08171c', 2)
+      if (w.kind === 'tunnel' && !w.side) {
+        text(w, '入口', col, 15, 10)
+        text(end(w), '出口', col, -16, 10)
+      }
     }
     for (const [i, row] of this.list().entries()) {
       const w = row.w

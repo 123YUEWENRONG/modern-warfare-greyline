@@ -1,5 +1,6 @@
-// Field works are finite, map-local orders. Construction never mutates the
-// public map (including the deployment chart) or spends campaign repair parts.
+import { halfX as edgeX, halfZ as edgeZ } from './frontier.js'
+// Only completed projects add links. They remain private to the owner.
+// Building stock is independent of the campaign repair budget.
 import { cancel, event, mirror } from './atoms.js'
 import { leave } from './traces.js'
 
@@ -9,12 +10,25 @@ export const workTypes = Object.freeze({
   wall: type('沙袋墙', '抵挡穿过墙线的火力，人员可翻越。', '#eac18b', 0.85, 1.1, 0.86, 82),
   trench: type('堑壕', '壕内低姿通行，车辆减速，防护来自两侧。', '#97dab2', 2.2, 0.72, 1.32, 132),
   barrier: type('拒马', '封阻车辆，步兵可穿越。两端预留车辆绕行空间。', '#ed9377', 1.3, 1.25, 0.92, 95),
+  tunnel: Object.freeze({
+    ...type(
+      '地道',
+      '从第一端开挖，可穿山绕墙，禁穿水面。完工后用火力侦察选优先穿地道。',
+      '#7ce9d5',
+      2.4,
+      1.05,
+      1.38,
+      110,
+    ),
+    min: 8,
+    max: 36,
+  }),
   net: type('防护网', '遮护网下单位，拦截 FPV 后损失耐久。', '#a6cbf8', 3.8, 1.45, 1.02, 72),
 })
 const point = (w, t = 0.5) => ({ x: w.x + (w.tx - w.x) * t, z: w.z + (w.tz - w.z) * t })
 const len = (w) => Math.hypot(w.tx - w.x, w.tz - w.z)
 const distance = (u, p) => Math.hypot(u.x - p.x, u.z - p.z)
-const live = (u) => !!u?.n && !u.wreck && !u.disabled
+const live = (u) => !!u?.n && !u.wreck && !u.disabled && !u.transit
 const pending = (w) => !['done', 'cancelled', 'destroyed'].includes(w.status)
 const refund = (w) => (w.progress > 0 ? Math.floor(w.cost * (1 - w.progress)) : w.cost)
 const cost = (spec, length) => Math.ceil(spec.supplies * length + 1)
@@ -40,6 +54,10 @@ function crossing(a, b) {
 }
 function conflict(a, b) {
   if (!workTypes[b.kind]) return false
+  if (a.kind === 'tunnel' || b.kind === 'tunnel')
+    return [point(a, 0), point(a, 1)].some((p) =>
+      [point(b, 0), point(b, 1)].some((q) => distance(p, q) < 2.5),
+    )
   // A net can be erected above a wall or a trench.
   if ((a.kind === 'net') !== (b.kind === 'net') && ![a.kind, b.kind].includes('barrier')) return false
   const min =
@@ -51,7 +69,7 @@ export function initWorks(s) {
   s.workSerial = 0
   s.material = [48, 48]
   s.workRevision = 0
-  s.nextWorks = [21, 21]
+  s.nextWorks = [21, s.theater === 'quarry' || s.forces?.[1] === 'guard' ? 0 : 21]
   s.nextCrewCheck = 0
 }
 export function remainingMaterial(s, side, orders = []) {
@@ -94,24 +112,36 @@ export function checkWork(s, side, order, allOrders = []) {
   }
   const fail = (reason) => ({ ...result, reason })
   if (!valid) return fail('请选择工事并在地图上划线')
-  if (length < spec.min - 0.0001 || length > spec.max + 0.0001) return fail('工事长度应为 3–14 米')
+  if (length < spec.min - 0.0001 || length > spec.max + 0.0001)
+    return fail(spec.name + '长度应为 ' + spec.min + '–' + spec.max + ' 米')
   const r = spec.width * 0.5
   const width = order.kind === 'barrier' ? 4.4 : r + 0.1
   if (
-    Math.max(Math.abs(order.x), Math.abs(order.tx)) > 82 - width ||
-    Math.max(Math.abs(order.z), Math.abs(order.tz)) > 55 - width
+    Math.max(Math.abs(order.x), Math.abs(order.tx)) > edgeX - width ||
+    Math.max(Math.abs(order.z), Math.abs(order.tz)) > edgeZ - width
   )
     return fail('超出可建设区域')
-  for (const p of s.bases || []) if (gap(order, p) < 5 + r) return fail('保留基地出入口')
-  for (const o of s.objectives || []) if (gap(order, o) < 2.55 + r) return fail('保留节点作业区')
+  const digging = order.kind === 'tunnel'
+  const ends = [point(order, 0), point(order, 1)]
+  const clearance = (p) => (digging ? Math.min(...ends.map((q) => distance(p, q))) : gap(order, p))
+  for (const p of s.bases || []) if (clearance(p) < 5 + r) return fail('保留基地出入口')
+  for (const o of s.objectives || []) if (clearance(o) < 2.55 + r) return fail('保留节点作业区')
   if (s.map?.bridges?.some((o) => touches(order, o, r))) return fail('桥面不得施工')
   for (const o of s.map?.obstacles || []) {
     if (o.hp === 0) continue
+    if (digging && o.kind !== 'water') {
+      if (
+        ends.some((p) => Math.abs(o.x - p.x) < o.w / 2 + r + 0.15 && Math.abs(o.z - p.z) < o.d / 2 + r + 0.15)
+      )
+        return fail('洞口需要开阔地面')
+      continue
+    }
     if (touches(order, o, r + 0.08)) return fail(o.kind === 'water' ? '水面不能施工' : '与地物重叠')
     // A continuous row of obstacles may not seal an exit against all vehicles.
     if (order.kind === 'barrier' && touches(order, o, width)) return fail('拒马旁需留出车辆通路')
   }
-  if (order.kind !== 'net' && s.map?.trenches?.some((o) => touches(order, o, r))) return fail('已有固定战壕')
+  if (!digging && order.kind !== 'net' && s.map?.trenches?.some((o) => touches(order, o, r)))
+    return fail('已有固定战壕')
   for (const w of s.works || [])
     if (w.side === side && active(w) && !cancelled(w, allOrders) && conflict(order, w))
       return fail('与既有工事重叠')
@@ -234,6 +264,7 @@ function threat(s, u, p) {
   )
 }
 const committed = (s, u) =>
+  !!u.directive ||
   u.carry ||
   u.service ||
   u.towId ||
@@ -244,7 +275,9 @@ const committed = (s, u) =>
 function allowed(s, u, w) {
   if (!live(u) || u.side !== w.side || u.constructId || committed(s, u) || u.action?.passive) return false
   if (!s.orders[u.side].forward && distance(s.bases[u.side], w) > 20) return false
-  if (u.role !== 'engineer' && !(u.role === 'rifle' && s.t - w.placed >= 9 && distance(u, w) < 22)) return false
+  if (w.kind === 'tunnel' && u.role !== 'engineer') return false
+  if (u.role !== 'engineer' && !(u.role === 'rifle' && s.t - w.placed >= 9 && distance(u, w) < 22))
+    return false
   const g = s.groupFor?.(u)
   if (g?.route?.length > (u.wayIndex || 0) || g?.mission === 'withdraw') return false
   return !u.firing && u.link >= 0.25 && u.load < 0.86 && u.fatigue < 0.86 && !threat(s, u, w)
@@ -271,6 +304,33 @@ function planLocalDefense(s) {
       !threat(s, v, v),
   )
   if (!u) return
+  // Probe a protected shortcut from a safe approach. The crew must
+  // still reach the first end and can be interrupted like every other job.
+  if (!s.works.some((w) => w.side === side && w.kind === 'tunnel') && s.command[side].link > 0.38) {
+    const main = s.staff[side].operations?.main
+    const goal = s.objectives.find((o) => o.code === main) || s.objectives[0]
+    const tries = []
+    for (const dz of [0, -7, 7, -13, 13])
+      for (const dx of [0, -5, 5])
+        for (const dist of [21, 15, 27]) {
+          const w = {
+            kind: 'tunnel',
+            x: u.x + dx,
+            z: u.z + dz,
+            tx: u.x + dx - dist,
+            tz: u.z + dz + Math.sign(goal.z - u.z) * 7,
+          }
+          if (!checkWork(s, side, w).ok) continue
+          const hide = !s.nav.clear(w, point(w, 1), 0.45)
+          if (!hide && s.t < 45) continue
+          const score = distance(w, u) + distance(point(w, 1), goal) + dist * 0.21 - (hide ? 11 : 0)
+          tries.push({ w, score })
+        }
+    if (tries.length) {
+      submitWorks(s, side, [tries.sort((a, b) => a.score - b.score)[0].w])
+      return
+    }
+  }
   const a = s.works.some((w) => w.side === side) ? 'net' : 'wall'
   for (const [dx, dz] of [
     [-2, 0],
@@ -288,7 +348,7 @@ function planLocalDefense(s) {
 }
 function observeWork(s, w) {
   const other = 1 - w.side
-  if (w.known[other]) return
+  if (w.kind === 'tunnel' || w.known[other]) return
   for (const u of s.units) {
     if (u.side !== other || !live(u)) continue
     const p = closest(w, u)
@@ -314,7 +374,7 @@ export function updateWorks(s) {
     if (!live(u)) pause(s, w, '原施工分队失能')
     else if (committed(s, u) || u.constructId !== w.id) pause(s, w, '分队接到其他任务')
     else if (!s.orders[u.side].forward && distance(s.bases[u.side], w) > 20) pause(s, w, '前出授权已撤销')
-    else if (threat(s, u, point(w, w.progress))) pause(s, w, '遭遇威胁或体力不足')
+    else if (threat(s, u, w.kind === 'tunnel' ? w : point(w, w.progress))) pause(s, w, '遭遇威胁或体力不足')
     else if (s.t - w.lastAdvance > 12) pause(s, w, '通路受阻或持续接敌', 7)
   }
   for (const side of [0, 1]) {
@@ -352,7 +412,7 @@ export function runWork(s, u, dt) {
     u.constructId = null
     return false
   }
-  const p = point(w, w.progress)
+  const p = w.kind === 'tunnel' ? point(w, 0) : point(w, w.progress)
   if (!live(u) || committed(s, u) || threat(s, u, p) || u.load > 0.94 || u.link < 0.16) {
     pause(s, w, committed(s, u) ? '分队接到其他任务' : u.link < 0.16 ? '失去联络' : '受压制或体力负重超限')
     return false
@@ -419,6 +479,11 @@ export function runWork(s, u, dt) {
   leave(s, u, 'noise')
   if (w.progress < 1) return true
   w.status = 'done'
+  if (w.kind === 'tunnel') {
+    const id = 1 + s.map.tunnels.filter((t) => t.side === w.side).length
+    s.map.tunnels.push({ side: w.side, id, work: w.id, a: point(w, 0), b: point(w, 1) })
+    leave(s, u, 'noise', point(w, 1))
+  }
   w.reason = '已投入使用'
   s.workRevision++
   leave(s, u, w.kind === 'net' ? 'net' : 'foot', p)
@@ -433,6 +498,8 @@ function breakWork(s, w, damage, why) {
     note(s, w, 'fail', '工事损毁', why, '保护与通行效果失效')
     release(s, w, '工事损毁')
     w.status = 'destroyed'
+    const tube = s.map.tunnels?.find((t) => t.work === w.id)
+    if (tube) tube.closed = true
     w.reason = why
     s.workRevision++
     s.log?.(w.side, name(w) + '损毁 · ' + why, 1)
@@ -441,7 +508,10 @@ function breakWork(s, w, damage, why) {
 export function damageWorks(s, p, radius, damage) {
   for (const w of s.works || []) {
     if (!active(w) || w.progress <= 0) continue
-    const d = gap({ ...w, tx: point(w, w.progress).x, tz: point(w, w.progress).z }, p)
+    const d =
+      w.kind === 'tunnel'
+        ? Math.min(distance(p, w), w.status === 'done' ? distance(p, point(w, 1)) : Infinity)
+        : gap({ ...w, tx: point(w, w.progress).x, tz: point(w, w.progress).z }, p)
     if (d < radius) breakWork(s, w, damage * (1 - d / radius), '受爆炸波及')
   }
 }

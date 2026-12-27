@@ -1,3 +1,5 @@
+import { faction } from './formations.js'
+import { tapeColors } from './factions.js'
 // Original field equipment and articulated figures. Units are metres, local +Z is forward.
 import * as T from 'three'
 import { poseSquad } from './motion.js'
@@ -15,7 +17,7 @@ const dark = 0x202522,
   web = 0x544f3e,
   rubber = 0x242422,
   cloth = [0x788263, 0x776b51],
-  tape = [0x4cb6ff, 0xff583c],
+  tape = tapeColors,
   plate = [0x535b40, 0x5a503f],
   trim = [0x76775a, 0x81795d]
 function textiles() {
@@ -136,14 +138,16 @@ class Kit {
     return g
   }
 }
-function rig(part, s, role = 'rifle', lowDetail = false) {
+function rig(part, s, role = 'rifle', lowDetail = false, corp, trade) {
   let a = new Kit(),
-    body = cloth[s],
+    body = corp ? faction(corp).cloth : cloth[s],
     straps = trim[s],
     p = plate[s],
     patch = tape[s]
   a.tile = s + 1
-  if (part === 'body') {
+  if (part === 'antenna') {
+    a.b(0x343735, 0, 0.5, 0, 0.021, 1, 0.021)
+  } else if (part === 'body') {
     a.shape(
       body,
       0,
@@ -251,7 +255,21 @@ function rig(part, s, role = 'rifle', lowDetail = false) {
     a.tile = 0
     const strip = role.endsWith('Open')
     role = role.replace('Open', '')
-    const len = role === 'sniper' ? 0.495 : role === 'mg' ? 0.402 : 0.225
+    const len =
+      role === 'sniper'
+        ? 0.495
+        : role === 'mg'
+          ? 0.402
+          : trade === 'assault' || corp === 'coast'
+            ? 0.083
+            : corp === 'guard'
+              ? 0.34
+              : corp === 'ridge'
+                ? 0.255
+                : 0.225
+    if (trade === 'grenadier') a.cy(0x605b40, 0, -0.066, 0.25, 0.059, 0.38, PI / 2)
+    if (corp === 'guard') a.b(0x81573e, 0, 0.01, -0.298, 0.076, 0.104, 0.226)
+    if (corp === 'ridge') a.cy(dark, 0, 0.09, 0.03, 0.043, 0.203, PI / 2)
     a.b(dark, 0, 0.01, -0.16, 0.053, 0.091, 0.526)
     a.b(black, 0, 0, 0.205, 0.063, 0.076, 0.252)
     a.b(black, 0, -0.077, -0.094, 0.044, 0.126, 0.057, -0.21)
@@ -778,14 +796,30 @@ export function buildModels(scene, quality = 1) {
       feet,
       bob: pairBob = 0,
     } = opt.motion || {}
+    const {
+      support: weightShift = 0,
+      shoulder = 0,
+      drive: push = 0,
+      brake = 0,
+      rest = 0,
+      look = 0,
+      settle = 0,
+    } = opt.motion || {}
     const facing = Q(0, yaw)
     const at = (p) => p.clone().applyQuaternion(facing).add(pos)
     function part(name, p, q = Q(), roleKey = '', scale = ONE) {
       const sideDependent = ['body', 'head', 'upper', 'fore', 'thigh', 'calf'].includes(name)
-      const key = name + (sideDependent ? s : '') + roleKey
+      const key =
+        name +
+        (sideDependent
+          ? s + (opt.corp || '')
+          : name === 'rifle'
+            ? (opt.corp || '') + (opt.trade || '')
+            : '') +
+        roleKey
       draw(
         key,
-        () => rig(name, s, roleKey, quality === 0),
+        () => rig(name, s, roleKey, quality === 0, opt.corp, opt.trade),
         at(p),
         facing.clone().multiply(q),
         scale,
@@ -834,7 +868,8 @@ export function buildModels(scene, quality = 1) {
     const stridePhase = TAU * mix(step, crawlPhase, prone)
     const shift = sin(stridePhase) * walk
     const sway =
-      ((0.034 + 0.014 * weight) * shift +
+      ((0.035 + 0.012 * weight) * weightShift +
+        0.027 * rest +
         (0.009 + 0.018 * (1 - walk)) * sin(1.83 * time) +
         0.082 * peek +
         0.093 * lean) *
@@ -845,7 +880,8 @@ export function buildModels(scene, quality = 1) {
       0.062 * run -
       0.038 * weight -
       0.07 * duck +
-      pairBob
+      pairBob -
+      (heavy ? 0 : 0.048 * brake + 0.009 * clamp(settle, -3, 3))
     let hips = V(
       sway,
       mix(
@@ -861,6 +897,9 @@ export function buildModels(scene, quality = 1) {
       prone,
     )
     pitch += (0.076 * run + 0.053 * weight + 0.174 * duck - 0.054 * recoil + 0.029 * shift) * (1 - down)
+    const freeBody = patient || heavy || working ? 0 : 1 - down
+    pitch += freeBody * (0.106 * push + 0.068 * run + 0.034 * brake + 0.018 * settle)
+    hips.z += freeBody * (0.036 * push - 0.052 * brake)
     if (striking) {
       hips.z += 0.16 * thrust - 0.063 * load
       hips.x += 0.054 * thrust
@@ -870,6 +909,8 @@ export function buildModels(scene, quality = 1) {
     // the planted boots while the head and weapon clear the side of cover.
     let bend = -0.34 * peek - lean + 0.046 * shift + 0.021 * sin(1.57 * time) * (1 - aim)
     let tilt = twist + (1 - 0.71 * aim) * (0.128 * shift + 0.029 * sin(time * 1.22))
+    tilt += freeBody * (1 - aim) * (0.151 * shoulder + 0.086 * look)
+    bend += freeBody * (0.058 * weightShift + 0.043 * rest)
     if (smoke) tilt += grip * 0.58 * (throwPhase * 2 - 1)
     if (striking) {
       tilt += 0.49 * load - 0.63 * thrust
@@ -929,7 +970,7 @@ export function buildModels(scene, quality = 1) {
       const leg = patient
         ? local(0.109 * sign, -0.026, 0)
         : V(0.109 * sign, -0.026, 0)
-            .applyQuaternion(Q(pitch * 0.22, -0.175 * shift, 0))
+            .applyQuaternion(Q(pitch * 0.22, -0.14 * shift - 0.12 * shoulder, 0))
             .add(hips)
       const contact = feet?.[sign > 0 ? 1 : 0]
       const cycle = (stridePhase / TAU + (sign < 0 ? 0.5 : 0)) % 1
@@ -991,7 +1032,10 @@ export function buildModels(scene, quality = 1) {
       part(
         'boot',
         foot,
-        Q(patient ? -0.978 * fall : prone * 1.26 + (contact?.pitch || 0), sign * 0.082 + (contact?.turn || 0)),
+        Q(
+          patient ? -0.978 * fall : prone * 1.26 + (contact?.pitch || 0),
+          sign * 0.082 + (contact?.turn || 0),
+        ),
       )
     }
     const free = patient || heavy || working || operating
@@ -1000,6 +1044,10 @@ export function buildModels(scene, quality = 1) {
     const tube = local(0.209, 0.549, 0.122)
     if (mortar) draw('mortar', () => accessory('mortar'), at(V(0, 0, 0.561)), facing)
     if (launcher) draw('launcher', () => accessory('launcher'), at(tube), facing)
+    if (opt.trade === 'signaller' && opt.lead && !patient) {
+      draw('radio', () => accessory('radio'), at(local(0, 0.42, -0.248)), facing.clone().multiply(body))
+      link('antenna', local(-0.15, 0.52, -0.24), local(-0.155, 0.98, -0.29))
+    }
     if (drone) draw('radio', () => accessory('radio'), at(controller), facing.clone().multiply(Q(-0.31)))
     if (scout) draw('viewer', () => accessory('viewer'), at(viewer), facing.clone().multiply(neck))
     // Rifle stock follows the shoulder. Each wrist IK target follows the weapon,
@@ -1008,9 +1056,10 @@ export function buildModels(scene, quality = 1) {
       ? local(0.259, 0.247, -0.102)
       : local(0.123, 0.428 + 0.054 * aim, 0.026).add(
           V(
-            0.036 * (1 - aim) * shift,
+            (0.055 * weightShift + 0.039 * shoulder) * (1 - aim),
             mix(-0.036 - 0.151 * walk - 0.052 * crouch, 0.022, aim) -
-              0.021 * run -
+              0.046 * run -
+              (1 - aim) * (0.036 * shoulder + 0.055 * brake) -
               0.048 * duck +
               0.014 * shift +
               0.01 * sin(time * 3.2),
@@ -1038,7 +1087,10 @@ export function buildModels(scene, quality = 1) {
         mix(0.334 - 0.071 * cock, 0.548, drive),
       )
       weapon.lerp(centre.add(hips), grip)
-      gunrot.slerp(Q(-0.26 + 0.16 * drive, mix(-0.72 - 0.61 * cock, -2.56, drive), -0.41 + 0.59 * drive), grip)
+      gunrot.slerp(
+        Q(-0.26 + 0.16 * drive, mix(-0.72 - 0.61 * cock, -2.56, drive), -0.41 + 0.59 * drive),
+        grip,
+      )
     } else if (grip) {
       weapon.lerp(local(0.072, 0.322, 0.347), grip)
       gunrot.slerp(Q(motionId === 'barrel' ? 0.146 : -0.2, -0.63, -0.666), grip)
@@ -1209,7 +1261,11 @@ export function buildModels(scene, quality = 1) {
     let facing = a.hull
     if (!wreck && (u.moving || u.towedBy != null) && travel > 0.001) facing = Math.atan2(dx, dz)
     a.hull += Math.atan2(sin(facing - a.hull), cos(facing - a.hull)) * blend * 0.506
-    const rot = Q(wreck ? 0.054 : a.walk * 0.014 * cos(t * 6), a.hull, wreck ? -0.104 : u.disabled ? 0.053 : 0)
+    const rot = Q(
+      wreck ? 0.054 : a.walk * 0.014 * cos(t * 6),
+      a.hull,
+      wreck ? -0.104 : u.disabled ? 0.053 : 0,
+    )
     draw(
       'vehicle' + u.role + s + wreck,
       () => (truck ? supplyTruck(s, wreck) : vehicle(s, u.role, wreck)),
@@ -1330,6 +1386,8 @@ export function buildModels(scene, quality = 1) {
         }
         figure(u.side, u.role, V(a.x, 0, a.z), a.yaw, {
           time: a.clock,
+          corp: u.corps,
+          trade: u.trade,
           step: a.phase,
           walk: a.walk,
           low: a.stance,

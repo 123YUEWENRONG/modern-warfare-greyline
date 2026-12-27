@@ -1,15 +1,15 @@
+import { width as mapWidth, depth as mapDepth } from './frontier.js'
+import { friendly, hostile, paperColors } from './factions.js'
 // Tactical chart. The map layer is rasterized only when its geometry or viewport changes.
 // All overlays use the same full-extent world projection as click-to-focus in the HUD.
 const W = 550,
   H = 340,
-  WIDTH = 164,
-  DEPTH = 110,
+  WIDTH = mapWidth,
+  DEPTH = mapDepth,
   TAU = 2 * Math.PI
 const X = (x) => (x / WIDTH + 0.5) * W,
   Y = (z) => (z / DEPTH + 0.5) * H
-const blue = '#82d1ed',
-  red = '#fc735e',
-  hot = '#ff903e'
+const hot = '#ff903e'
 const sites = [
   [0, 0, '桥头路口'],
   [18, -19, '北侧粮站'],
@@ -365,7 +365,7 @@ function drawBase(c, map, mode) {
         for (let k = 0; k < Math.max(a, b); k += 2.1)
           box(x + rnd() * a - 1, y + rnd() * b - 1, 2, 2, paper ? '#6d664c7f' : '#b4a68b7f')
     } else if (o.kind === 'bench') {
-      box(x + 2.4, y + 2.4, a, b, '#110b0859')
+      box(x + 2.4, y + 2.4, a, b, '#mapDepthb0859')
       const bevel = Math.min(a * 0.2, b * 0.2, 3.4)
       for (let i = 0; i < 3; i++) {
         const w = Math.min(a, b) * i * 0.11
@@ -481,6 +481,7 @@ function drawBase(c, map, mode) {
       gridColor,
       0.72,
     )
+
   if (mini) return
   for (let i = 1; i < cols; i++) {
     text(String(i + 31), (i * W) / cols, 9, dim, 8, 500, 'center', null, true)
@@ -532,7 +533,7 @@ function drawBase(c, map, mode) {
 function drawBrief(c, sim) {
   const { box, disc, text, path, diamond } = ink(c)
   const port = sim.map.theater === 'river',
-    base = X(sim.bases?.[0]?.x ?? (port ? -62 : -47)),
+    base = X(sim.bases?.[0]?.x ?? (port ? -76 : -66)),
     dark = '#152325'
   const sites = objectives(sim)
   // Estimates of territorial control on the static briefing. Individual
@@ -541,7 +542,7 @@ function drawBrief(c, sim) {
   for (let i = 0; i <= H; i += 5)
     front.push([421 + Math.sin(i * 0.038) * 9 + Math.sin(i * 0.083) * 3 + Math.cos(i * 0.019) * 12, i])
   c.save()
-  path([...front, [W, H], [W, 0]], null, 1, '#df473818')
+  path([...front, [W, H], [W, 0]], null, 1, hostile + '20')
   c.clip()
   for (let i = -80; i < W; i += 8)
     path(
@@ -549,15 +550,15 @@ function drawBrief(c, sim) {
         [i, H],
         [i + H, 0],
       ],
-      '#fc735e35',
+      hostile + '52',
       0.85,
     )
   c.restore()
-  path(front, red + 'af', 1.6, null, [7, 4])
+  path(front, hostile + 'af', 1.6, null, [7, 4])
   const zone = []
   for (let i = 0; i <= H; i += 5) zone.push([base + 48 + Math.cos(i * 0.04) * 8 + Math.sin(i * 0.02) * 16, i])
-  path([...zone, [0, H], [0, 0]], null, 1, '#419acc1f')
-  path(zone, blue + 'a5', 1.35, null, [7, 4])
+  path([...zone, [0, H], [0, 0]], null, 1, friendly + '22')
+  path(zone, friendly + 'a5', 1.35, null, [7, 4])
 
   // Functional links belong to the public briefing, never to unit intel.
   for (let i = 0; i < sites.length; i++) {
@@ -608,7 +609,7 @@ function drawBrief(c, sim) {
             ]
     path(pts, '#15232578', 4.2)
     const first = o.code === (sim.sequence || 'ABC')[0]
-    path(pts, first ? '#ffe09f' : blue, first ? 2.7 : 1.6, null, first ? [12, 3] : [7, 6])
+    path(pts, first ? '#ffe09f' : friendly, first ? 2.7 : 1.6, null, first ? [12, 3] : [7, 6])
     path(
       [
         [x - 11, py - 5.5],
@@ -617,19 +618,19 @@ function drawBrief(c, sim) {
         [x - 8, py],
         [x - 11, py - 5.5],
       ],
-      blue,
+      friendly,
       1,
-      blue,
+      friendly,
     )
   }
-  disc(base, H / 2, 23, '#192d34cc', blue + 'c7', 1.2, [3, 3])
-  box(base - 13, H / 2 - 8, 26, 16, dark, blue, 2)
+  disc(base, H / 2, 23, '#391d22dc', friendly + 'c7', 1.2, [3, 3])
+  box(base - 13, H / 2 - 8, 26, 16, dark, friendly, 2)
   path(
     [
       [base - 13, H / 2 - 8],
       [base + 13, H / 2 + 8],
     ],
-    blue,
+    friendly,
     1.2,
   )
   path(
@@ -637,13 +638,13 @@ function drawBrief(c, sim) {
       [base - 13, H / 2 + 8],
       [base + 13, H / 2 - 8],
     ],
-    blue,
+    friendly,
     1.2,
   )
-  text('我方集结区', base - 3, H / 2 + 42, blue, 13, 700, 'center', dark)
-  text('敌控预估', W - 58, H / 2 + 27, '#ff9a86', 13, 700, 'center', dark)
-  diamond(W - 58, H / 2, 12, '#382622', red, 1.5)
-  text('?', W - 58, H / 2 + 0.5, '#ff9a86', 14, 700, 'center', null, true)
+  text('我方集结区', base - 3, H / 2 + 42, friendly, 13, 700, 'center', dark)
+  text('敌控预估', W - 58, H / 2 + 27, hostile, 13, 700, 'center', dark)
+  diamond(W - 58, H / 2, 12, '#152d3a', hostile, 1.5)
+  text('?', W - 58, H / 2 + 0.5, hostile, 14, 700, 'center', null, true)
   for (const o of sites) {
     const x = X(o.x),
       y = Y(o.z)
@@ -687,7 +688,7 @@ function drawMini(c, sim, data, bg) {
     f.fillRect(0, 0, 2 * WIDTH, 2 * DEPTH)
     f.globalCompositeOperation = 'destination-out'
     for (const u of sim.units || []) {
-      if (u.side || !u.n || u.disabled || u.wreck) continue
+      if (u.side || !u.n || u.disabled || u.wreck || u.transit) continue
       const r = (u.sight || (u.role === 'scout' ? 36 : u.role === 'hq' ? 16 : 23)) * 2,
         x = WIDTH + u.x * 2,
         y = DEPTH + u.z * 2
@@ -704,7 +705,7 @@ function drawMini(c, sim, data, bg) {
     const pts = data.corners.map((p) => [X(p.x), Y(p.z)])
     path([...pts, pts[0]], '#f8f9e9', 3, '#fffce614')
   }
-  for (const { color = blue, points } of data.routes || []) {
+  for (const { color = friendly, points } of data.routes || []) {
     if (!points?.length) continue
     const line = points.map((p) => [X(p.x), Y(p.z)])
     path(line, '#101b20a0', 5.5)
@@ -720,7 +721,7 @@ function drawMini(c, sim, data, bg) {
           [X(a.x), Y(a.z)],
           [X(b.x), Y(b.z)],
         ],
-        '#82d1edaf',
+        friendly + 'af',
         2.4,
         null,
         [4, 5],
@@ -729,7 +730,7 @@ function drawMini(c, sim, data, bg) {
   for (const o of sites) {
     const x = X(o.x),
       y = Y(o.z),
-      color = o.blocked ? '#d1a6ff' : o.online || o.taken ? blue : hot
+      color = o.blocked ? '#d1a6ff' : o.online || o.taken ? friendly : hot
     disc(x, y, 25, color + '18', color, 2.6, [6, 4])
     const state = o.status || o.label
     if (state) text(state, x + 14, y - 32, color, 17, 700, 'left', '#111b1d')
@@ -737,14 +738,14 @@ function drawMini(c, sim, data, bg) {
   }
   const g = sim.orders?.[0]?.goal
   if (g && !data.routes?.length && sites.every((o) => Math.hypot(o.x - g.x, o.z - g.z) > 2))
-    diamond(X(g.x), Y(g.z), 11, '#202c2d', blue, 3)
+    diamond(X(g.x), Y(g.z), 11, '#202c2d', friendly, 3)
   // The visibility contract is fail-closed. Old reports and remembered contacts
   // inform the autonomous simulation, but never bypass the player's current LOS.
   for (const u of sim.units || []) {
     if (!u.n || u.wreck || u.disabled || (u.side && fog && !data.visible?.(u))) continue
     const x = X(u.x),
       y = Y(u.z),
-      color = u.side ? red : blue
+      color = u.side ? hostile : friendly
     if (data.selected === u.id) disc(x, y, 13, null, '#fff', 3)
     if (u.role === 'hq') box(x - 7, y - 7, 14, 14, color, '#15201f', 2.5)
     else if (u.side) diamond(x, y, 8, color, '#121917', 2)
@@ -761,8 +762,7 @@ function drawReport(c, sim, data) {
   const limit = data.until ?? Infinity
   const selected = data.selected
   const paper = '#eee5cc',
-    ally = '#12638b',
-    enemy = '#a6372c'
+    [ally, enemy] = paperColors
   // A scrubbed report reads the last completed sample. Do not fall back to
   // the final network state when replaying an earlier part of the operation.
   const history = data.history ?? []
@@ -795,7 +795,9 @@ function drawReport(c, sim, data) {
     disc(a.x, a.y, 25, a.color + '1f', a.color, 1.3, [4, 3])
   }
   let label
-  const trails = [...(data.trails || [])].sort((a, b) => Number(a.id === selected) - Number(b.id === selected))
+  const trails = [...(data.trails || [])].sort(
+    (a, b) => Number(a.id === selected) - Number(b.id === selected),
+  )
   for (const tr of trails) {
     const pts = tr.path.filter((p) => (p.t ?? 0) <= limit).map((p) => [X(p.x), Y(p.z)])
     if (!pts.length) continue

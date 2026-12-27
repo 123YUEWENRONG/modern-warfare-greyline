@@ -42,7 +42,15 @@ export const selectPosture = selector([
   [1, always, () => 'idle'],
 ])
 export const balance = {
-  link: { radius: 81, jamRadius: 23, jamStrength: 0.33, noNode: 0.24, fallback: 0.33, sync: 0.38, fire: 0.48 },
+  link: {
+    radius: 125,
+    jamRadius: 23,
+    jamStrength: 0.33,
+    noNode: 0.24,
+    fallback: 0.33,
+    sync: 0.38,
+    fire: 0.48,
+  },
   morale: { panic: 29, cautious: 53, regain: 0.34, nearLoss: 7.5, hit: 8, recover: 11 },
   support: { maxAge: 6, safe: 8.5, fpvSafe: 4, shellTime: 3.7, fpvTime: 2.9, cooldown: 22 },
   watch: { fresh: 1.2, expiry: 26, decay: 0.033, scout: 39, standard: 26, close: 9 },
@@ -52,6 +60,9 @@ export const balance = {
 }
 // Per-profile engagement envelope, cycle period, hit likelihood, damage, near miss effect and threat score.
 export const weapons = {
+  carbine: [20, 1.79, 0.32, 31, 7, 2],
+  light: [28, 2.37, 0.3, 32, 6, 2],
+  heavyRifle: [30, 3.24, 0.32, 44, 9, 3],
   rifle: [25, 2.6, 0.29, 36, 7, 2],
   scout: [22, 3.2, 0.3, 32, 6, 3],
   sniper: [42, 5.9, 0.56, 72, 10, 7],

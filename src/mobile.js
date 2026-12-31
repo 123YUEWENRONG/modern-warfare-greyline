@@ -1,6 +1,8 @@
 import { btn, icon } from './ui.js'
 
-const compact = matchMedia('(max-width: 960px), (max-height: 600px), (pointer: coarse) and (max-width: 1200px)')
+const compact = matchMedia(
+  '(max-width: 960px), (max-height: 600px), (pointer: coarse) and (max-width: 1200px)',
+)
 
 // The briefing and report replace their entire contents when an option changes.
 // Keep the active portion of the scrollable sheet in view after the update.
@@ -45,7 +47,9 @@ export function mountMobile(b) {
   hud.insertAdjacentHTML(
     'beforeend',
     '<nav class="m-dock" aria-label="战场工具">' +
+      btn('quick/pick', icon('army', 19) + '选队', 'q-phone') +
       drawerButton('orders', '指令', 'flag', 'orders') +
+      btn('staff', icon('pulse', 19) + '参谋', 'm-staff') +
       btn('planner', icon('maneuver', 19) + '推演', 'm-plan') +
       btn('nodes', icon('pin', 19) + '节点', 'm-nodes') +
       drawerButton('map', '地图', 'layers', 'mini-panel') +
@@ -129,7 +133,19 @@ export function mountMobile(b) {
     if (action === 'target' || action === 'resetCamera') b.act('clear')
     if (
       target === map ||
-      ['planner', 'nodes', 'target', 'follow', 'aim', 'homeGoal', 'resetCamera', 'hide'].includes(action)
+      [
+        'staff',
+        'quick',
+        'correct',
+        'planner',
+        'nodes',
+        'target',
+        'follow',
+        'aim',
+        'homeGoal',
+        'resetCamera',
+        'hide',
+      ].includes(action)
     )
       open('')
   })

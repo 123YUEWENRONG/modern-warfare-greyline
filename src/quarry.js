@@ -2,8 +2,8 @@
 // observation and movement. Every navigable floor stays at the same datum.
 export const quarrySites = [
   [-2, 0, '中继塔台'],
-  [23, -28, '碎石料场'],
-  [7, 26, '南坡道口'],
+  [32, -60, '碎石料场'],
+  [4, 62, '南坡道口'],
 ]
 export function quarry(stage) {
   const obstacles = []

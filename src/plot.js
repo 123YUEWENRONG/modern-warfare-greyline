@@ -1,3 +1,6 @@
+import { workTypes } from './works.js'
+import { halfX as edgeX, halfZ as edgeZ } from './frontier.js'
+import { friendly, hostile } from './factions.js'
 import { nodeStatus } from './nodeUI.js'
 import { cards } from './atoms.js'
 import { traceNames } from './traces.js'
@@ -57,6 +60,21 @@ export function plot(b) {
   c.clearRect(0, 0, W, H)
   b.hits = []
   if (b.hide) return
+  if (b.watch) {
+    const actor = w.followPerson
+    if (actor) {
+      const p = pr(actor),
+        radius = Math.min(52, w.ppm * 0.4)
+      c.beginPath()
+      c.ellipse(p.x, p.y, radius, radius * Math.sin(w.pitch), 0, 0.25, Math.PI - 0.25)
+      c.strokeStyle = '#ffe8a8bc'
+      c.lineWidth = 2.1
+      c.setLineDash([])
+      c.stroke()
+    }
+    return
+  }
+  b.deck?.draw()
   function line(pts, col, width = 1, dash = [], fill) {
     c.lineWidth = width
     c.setLineDash(dash)
@@ -88,11 +106,11 @@ export function plot(b) {
     c.fillText(text, x, y)
   }
   const edge = [
-    { x: -82, z: -55 },
-    { x: 82, z: -55 },
-    { x: 82, z: 55 },
-    { x: -82, z: 55 },
-    { x: -82, z: -55 },
+    { x: -edgeX, z: -edgeZ },
+    { x: edgeX, z: -edgeZ },
+    { x: edgeX, z: edgeZ },
+    { x: -edgeX, z: edgeZ },
+    { x: -edgeX, z: -edgeZ },
   ]
   line(
     edge.map((p) => pr(p)),
@@ -101,8 +119,8 @@ export function plot(b) {
     [9, 6],
   )
   if (sheet === 'cost') {
-    for (let x = -82; x < 82; x += 4)
-      for (let z = -55; z < 55; z += 4) {
+    for (let x = -edgeX; x < edgeX; x += 4)
+      for (let z = -edgeZ; z < edgeZ; z += 4) {
         if (w.fog && !w.inSight({ x: x + 2, z: z + 2 })) continue
         let risk = s.nav.cost(x, z, 0),
           color = risk > 0.58 ? '#f2563d' : risk > 0.32 ? '#f8b76c' : '#77c6d8'
@@ -112,7 +130,7 @@ export function plot(b) {
             [4, 0],
             [4, 4],
             [0, 4],
-          ].map(([a, d]) => pr({ x: x + a, z: Math.min(55, z + d) })),
+          ].map(([a, d]) => pr({ x: x + a, z: Math.min(edgeZ, z + d) })),
           ink.slice(0, 7) + '22',
           0.6,
           [],
@@ -124,15 +142,42 @@ export function plot(b) {
     let h = s.units.find((u) => u.side === 0 && u.role === 'hq')
     if (h && live(h)) {
       disc(h, 39, blue + 'bb', 1, blue + '10', [8, 6])
-      disc(h, 81, blue + 'bb', 1, null, [8, 6])
+      disc(h, 125, blue + 'bb', 1, null, [8, 6])
       for (let u of w.near) line([pr(h, 2), pr(u, 1)], (u.link > 0.5 ? blue : red) + 'c0', 1, [3, 4])
     }
+  }
+  // Local indications are strictly friendly. Hidden works never appear here.
+  if (b.deck?.active && b.deck.d.kind === 'adjust') {
+    const a = s.requests.find((q) => q.side === 0 && q.id === b.deck.d.subject)
+    if (a) disc(a, 6, gold, 1.7, gold + '1d', [5, 3])
+  }
+  for (const work of s.works || []) {
+    if (work.side || ['done', 'destroyed', 'cancelled'].includes(work.status)) continue
+    const start = pr(work),
+      end = pr({ x: work.tx, z: work.tz }),
+      shade = work.status === 'paused' ? '#ffac8f' : '#a0e6d1'
+    const fraction = clamp(work.progress || 0, 0, 1)
+    line([start, end], shade, 1.8, [4, 4])
+    if (fraction)
+      line(
+        [start, { x: start.x + (end.x - start.x) * fraction, y: start.y + (end.y - start.y) * fraction }],
+        shade,
+        3,
+      )
+    const action = { queued: '待派工', moving: '在途', paused: '暂停', building: '施工' }[work.status]
+    label(
+      (start.x + end.x) * 0.5,
+      Math.min(start.y, end.y) - 14,
+      workTypes[work.kind].name + ' · ' + action + ' ' + pct(fraction),
+      shade,
+      11,
+    )
   }
   // Contact belt is a smoothed interpolation of reported sightings. Never query hidden units here.
   const sightings = w.known.filter((e) => !e.disabled && e.confidence > 0.18)
   if (sightings.length && b.front) {
     const pts = []
-    for (let z = -55; z <= 55; z += 2) {
+    for (let z = -edgeZ; z <= edgeZ; z += 2) {
       let a = 0,
         n = 0,
         fr = 0,
@@ -143,7 +188,7 @@ export function plot(b) {
         n += f
       }
       for (let u of w.near) {
-        let f = (Math.pow(1 + u.x / 90, 3) * (0.4 + u.morale)) / (65 + (u.z - z) ** 2)
+        let f = (Math.pow(1 + u.x / 145, 3) * (0.4 + u.morale)) / (65 + (u.z - z) ** 2)
         fr += f * u.x
         nt += f
       }
@@ -266,8 +311,15 @@ export function plot(b) {
         line(path, '#7ee8bf', 1.5, [7, 4])
       }
   }
+  for (const { a, b, id } of s.map?.tunnels?.filter((v) => !v.side && !v.closed) || []) {
+    if (sheet === 'route') line([pr(a), pr(b)], '#9ce7cb', 1.4, [4, 5])
+    for (const v of [a, b]) {
+      const p = pr(v, 2.4)
+      if (p.x > 0 && p.y > 45 && p.x < W && p.y < H) label(p.x, p.y, '洞 ' + id, '#9ce7cb')
+    }
+  }
   for (const obj of goals) {
-    const col = obj.blocked ? '#e2adff' : obj.online ? '#7ee8bf' : obj.taken ? blue : gold
+    const col = obj.blocked ? '#e2adff' : obj.online ? '#7ee8bf' : obj.taken ? friendly : gold
     disc(obj, 9, col + 'c8', 1.4, col + '0b', [8, 5])
     disc(obj, 1.05, col, 1.7)
     const a = pr(obj),
@@ -304,17 +356,17 @@ export function plot(b) {
     }
   }
   if (goal && goals.every((obj) => dist(goal, obj) > 1)) {
-    disc(goal, 3, blue, 2, blue + '1d', [6, 3])
+    disc(goal, 3, friendly, 2, friendly + '1d', [6, 3])
     let g = pr(goal)
-    label(g.x, g.y, '任务地域', blue)
+    label(g.x, g.y, '任务地域', friendly)
   }
   for (let u of w.near)
     if (u.id === b.selected || sheet === 'route' || sheet === 'cost') {
       if (u.path.length)
-        line([pr(u), ...u.path.map((p) => pr(p))], u.id === b.selected ? gold : blue + 'b0', 1.8, [5, 4])
+        line([pr(u), ...u.path.map((p) => pr(p))], u.id === b.selected ? gold : friendly + 'b0', 1.8, [5, 4])
       if (u.targetId) {
         const e = w.known.find((e) => e.id === u.targetId)
-        if (e) line([pr(u, 1), pr(e, 1)], red, 1, [4, 6])
+        if (e) line([pr(u, 1), pr(e, 1)], hostile, 1, [4, 6])
       }
       if (u.assistId) {
         let a = s.units.find((t) => t.id === u.assistId) || s.casualties.find((t) => t.id === u.assistId)
@@ -324,7 +376,7 @@ export function plot(b) {
   function pin(u, i) {
     const friend = u.side === 0,
       sel = u.id === b.selected && friend
-    const color = sel ? gold : u.disabled ? '#dab993' : friend ? blue : red
+    const color = sel ? gold : u.disabled ? '#dab993' : friend ? friendly : hostile
     const p = pr(u, 1.65)
     if (p.x < -20 || p.x > W + 20 || p.y < 35 || p.y > H + 45) return
     const hovered = u.id === b.hover
@@ -404,6 +456,8 @@ export function plot(b) {
       scout: '／',
     }
     if (u.disabled) c.fillText('!', 0, 0.6)
+    else if (u.trade && (friend || !w.fog))
+      c.fillText({ assault: '突', grenadier: '榴', observer: '观', signaller: '通' }[u.trade], 0, 0)
     else if (u.role === 'apc') {
       c.beginPath()
       c.ellipse(0, 0, 7, 4, 0, 0, Math.PI * 2)
@@ -429,7 +483,7 @@ export function plot(b) {
     if (friend) {
       c.fillStyle = ink
       c.fillRect(-12, 9, 24, 3)
-      c.fillStyle = u.work ? '#80edb5' : u.suppression > 0.35 ? red : blue
+      c.fillStyle = u.work ? '#80edb5' : u.suppression > 0.35 ? gold : friendly
       c.fillRect(-12, 9, 24 * (u.work || (u.n === 1 && u.maxN === 1 ? u.hp / 100 : u.n / u.maxN)), 2)
     }
     if (tag) {
@@ -453,11 +507,14 @@ export function plot(b) {
     }
     if (full) {
       const t = friend
-        ? u.name +
+        ? (u.tradeName || names[u.role]) +
+          ' · ' +
+          u.name +
           (u.n && !['apc', 'supply', 'tow', 'hq'].includes(u.role) ? ' ' + u.n + '人' : '') +
           ' · ' +
           (tag?.name || u.state)
-        : (u.disabled ? '可回收' : names[u.role]) + (i ? ' ' + pct(i.confidence) : '')
+        : (u.disabled ? '可回收' : (!w.fog && u.tradeName) || names[u.role]) +
+          (i ? ' ' + pct(i.confidence) : '')
       label(0, -23, t, color, 12)
     }
     c.restore()

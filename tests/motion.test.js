@@ -503,3 +503,311 @@ test('单兵状态只显示我方，目标类型需指挥官已确认，支持�
   assert(!card.includes('观察步战车'))
   assert(memberRoster(s, 1, [{ id: 2, role: 'apc' }]).includes('观察步战车'))
 })
+
+test('低帧率也保留步相差异，收枪与据枪由各人接敌状态决定', () => {
+  const members = individuals()
+  for (const m of members) Object.assign(m, { moving: true, mode: 'bound', cover: 0 })
+  const u = group({ members }),
+    s = { t: 0 },
+    cache = new Map()
+  for (let i = 0; i < 30; i++) {
+    for (const m of members) m.z += 0.29
+    walk(s, u, cache, 0.1)
+  }
+  const actors = cache.get(u.id).members
+  assert(new Set(actors.map((a) => a.phase.toFixed(2))).size >= 3)
+  assert(actors.every((a) => a.cradle > 0.65))
+  assert(Math.max(...actors.map((a) => a.holdHeight)) - Math.min(...actors.map((a) => a.holdHeight)) > 0.2)
+  Object.assign(members[0], { moving: false, mode: 'fire', firing: true, lastShot: s.t })
+  Object.assign(members[1], { moving: false, mode: 'seek', suppression: 0.59, posture: 'low' })
+  Object.assign(members[2], { moving: false, mode: 'seek', posture: 'crawl' })
+  let palm = 0
+  for (let n = 0; n < 18; n++) {
+    walk(s, u, cache, 1 / 30)
+    palm = Math.max(palm, actors[2].plant)
+  }
+  assert(actors[0].aim > 0.97 && actors[0].cradle < 0.1)
+  assert(actors[1].tuck > 0.9 && actors[1].kneel > 0.72)
+  assert(palm > 0.9)
+})
+
+test('观察镜先举到眼前，开始移动会收镜，通信员使用背台与天线', () => {
+  const scene = new T.Scene(),
+    models = buildModels(scene)
+  const member = individuals(1)[0]
+  Object.assign(member, { mode: 'watch', cover: 0 })
+  const u = group({ n: 1, role: 'scout', trade: 'observer', members: [member] })
+  const s = { t: 0, units: [u, group({ n: 1, id: 4, role: 'scout', trade: 'signaller' })], casualties: [] }
+  const mesh = (name) => scene.children[0].children.find((m) => m.name === name)
+  models.sync(s, 0.1)
+  assert.equal(mesh('viewer').count, 1)
+  assert.equal(mesh('antenna').count, 1)
+  const matrix = new T.Matrix4()
+  mesh('viewer').getMatrixAt(0, matrix)
+  const y = matrix.elements[13]
+  member.moving = true
+  member.mode = 'move'
+  member.z += 0.22
+  s.t += 0.1
+  models.sync(s, 0.1)
+  mesh('viewer').getMatrixAt(0, matrix)
+  assert(matrix.elements[13] < y - 0.1)
+  for (let i = 0; i < 6; i++) {
+    s.t += 0.1
+    models.sync(s, 0.1)
+  }
+  assert.equal(mesh('viewer').count, 0)
+  models.dispose()
+})
+
+test('护板随个人损坏，分弹箱沿两人间移动，取消交接时立即回到背囊', () => {
+  const scene = new T.Scene(),
+    models = buildModels(scene)
+  const u = group({
+    id: 1,
+    n: 1,
+    kit: 'ammo',
+    spareAmmo: 2,
+    yaw: Math.PI / 2,
+    handoff: { targetId: 2, progress: 0.49 },
+    action: { id: 'handoff', progress: 0.49 },
+  })
+  const v = group({
+    id: 2,
+    n: 1,
+    x: 1.92,
+    yaw: -Math.PI / 2,
+    kit: 'plate',
+    plates: 1,
+    receiving: 1,
+    action: { id: 'handoff', progress: 0.49 },
+  })
+  const s = { t: 0, units: [u, v], casualties: [] }
+  const mesh = (name) => scene.children[0].children.find((m) => m.name === name)
+  const centre = () => {
+    const m = new T.Matrix4()
+    mesh('brick').getMatrixAt(0, m)
+    return m.elements[12]
+  }
+  const snap = structuredClone(s)
+  models.sync(s, 0.1)
+  assert.deepEqual(s, snap)
+  assert.equal(mesh('brick').count, 1)
+  assert.equal(mesh('plate').count, 1)
+  const from = centre()
+  u.handoff.progress = u.action.progress = v.action.progress = 0.8
+  s.t += 0.1
+  models.sync(s, 0.1)
+  assert(centre() > from + 0.44)
+  v.plates = 0
+  u.handoff = v.receiving = u.action = v.action = null
+  s.t += 0.1
+  models.sync(s, 0.1)
+  assert.equal(mesh('plate').count, 0)
+  assert.equal(mesh('brick').count, 1)
+  assert(centre() < from - 0.4)
+  models.dispose()
+})
+
+test('高墙后收拢枪口，低矮沙袋上沿压肩探视，受压即缩回', () => {
+  const wall = { kind: 'wall', x: 0, z: 0.94, w: 2, d: 0.43, h: 2.5, hp: 100 }
+  const s = { t: 0, map: { obstacles: [wall] } }
+  const u = group({ n: 1, cover: 0.8, posture: 'low' })
+  const cache = new Map()
+  let folded = 0,
+    braced = 0
+  for (let i = 0; i < 120; i++) {
+    const [a] = walk(s, u, cache, 0.05)
+    folded = Math.max(folded, a.tuck)
+    assert.equal(a.brace, 0)
+  }
+  wall.h = 1
+  for (let i = 0; i < 120; i++) {
+    const [a] = walk(s, u, cache, 0.05)
+    braced = Math.max(braced, a.brace)
+  }
+  assert(folded > 0.92 && braced > 0.92)
+  u.lastHit = s.t
+  const [a] = walk(s, u, cache, 0.15)
+  assert(a.duck > 0.8 && a.brace < 0.25)
+})
+
+function rig(s) {
+  const scene = new T.Scene()
+  const models = buildModels(scene, 0)
+  const mesh = (name) => scene.children[0].children.find((m) => m.name === name)
+  const matrix = (name, i = 0) => {
+    const m = new T.Matrix4()
+    assert(mesh(name)?.count > i, name + ' ' + i)
+    mesh(name).getMatrixAt(i, m)
+    return m
+  }
+  return {
+    sync(dt = 0.05, visible, people) {
+      s.t += dt
+      models.sync(s, dt, visible, people)
+    },
+    matrix,
+    point: (name, i = 0, x = 0, y = 0, z = 0) => new T.Vector3(x,y,z).applyMatrix4(matrix(name,i)),
+    count: (name) => mesh(name)?.count ?? 0,
+    dispose: () => models.dispose(),
+  }
+}
+
+test('横移和倒退时视线仍朝向目标，帧率变化不会令双脚交叉或一起滑行', () => {
+  for (const dt of [1/30, 0.1]) {
+    const m = {id:101,hp:100,yaw:0,mode:'shift',targetId:2,moving:true,x:0,z:0}
+    const u = group({id:1,n:1,members:[m],moving:true})
+    const s = {t:0, units:[u], casualties:[]}
+    const r = rig(s)
+    for (const [vx,vz] of [[1.9,0],[-1.9,0],[0,-1.6]]) {
+      let last, planted = 0, samples = 0
+      if(vz) {
+        m.mode = 'move'
+        u.action = { id:'reverse' }
+      }
+      for (let i=0;i<2.7/dt;i++) {
+        u.x = m.x += dt*vx
+        u.z = m.z += dt*vz
+        r.sync(dt)
+        if(i*dt<0.8) continue
+        const dir = new T.Vector3(0,0,1).transformDirection(r.matrix('riflerifle'))
+        assert(Math.abs(Math.atan2(dir.x,dir.z))<0.18)
+        const feet = [r.point('boot'),r.point('boot',1)]
+        assert(feet[0].x<feet[1].x && feet[0].distanceTo(feet[1])>0.14)
+        if (last && feet.some((p,j)=>p.distanceTo(last[j])<0.001)) planted++
+        samples++
+        last = feet
+      }
+      assert(planted>samples*0.34,dt+'s '+vx+' '+planted+'/'+samples)
+    }
+    r.dispose()
+  }
+})
+
+test('每秒十次的模拟更新不会在匀速时重复触发制动，真实急停仍有下沉', () => {
+  const m = {id:101,hp:100,yaw:0,mode:'move',moving:true,x:0,z:0}
+  const u = group({id:1,n:1,members:[m],moving:true}),s={t:0},cache=new Map()
+  let a
+  for(let i=0;i<75;i++){
+    if(i%3===0){
+      s.t+=0.1
+      u.z = m.z += 0.28
+    }
+    a=poseSquad(cache,s,u,1/30)[0]
+    if(i>30)assert(a.brake<0.01 && Math.abs(a.drive)<0.06)
+  }
+  m.moving = u.moving = false
+  s.t+=0.1
+  for(let i=0;i<3;i++)poseSquad(cache,s,u,1/30)
+  assert(a.brake>0.68 && a.drive < -0.3)
+})
+
+test('搭档交替警戒有短手势，射击收手。受伤与疲劳独立改变步态和呼吸', () => {
+  const members = individuals(2)
+  for(const m of members)Object.assign(m,{cover:0,mode:'guard',targetId:5})
+  members[0].partnerId = members[1].id
+  const u=group({n:2,members}),s={t:0},cache=new Map()
+  const [a,b]=walk(s,u,cache,0.03)
+  for(let i=0;i<7;i++)walk(s,u,cache)
+  assert(a.signal>0.9 && !b.signal)
+  Object.assign(members[0],{mode:'fire',lastShot:s.t,posture:'fire',firing:true})
+  walk(s,u,cache)
+  assert(!a.signal && a.shoot)
+  Object.assign(members[1],{hp:22,lastHit:s.t,fatigue:0.96})
+  walk(s,u,cache,0.1)
+  assert(Math.abs(b.stagger)>0.8 && !a.stagger)
+  for(let i=0;i<26;i++)walk(s,u,cache,0.05)
+  assert(b.limp>0.9 && b.strain>a.strain+0.5 && !a.limp && Math.abs(b.stagger)<0.01)
+})
+
+test('通信兵背台和指挥车桅杆始终使用不同的几何体',()=>{
+  const units=[group({id:1,n:1,role:'hq',deployed:true}),group({id:2,n:1,role:'scout',trade:'signaller'})]
+  for(const order of [units,[...units].reverse()]){
+    const r=rig({t:0,units:order,casualties:[]})
+    r.sync()
+    assert.equal(r.count('antenna'),1)
+    assert.equal(r.count('commandMast'),1)
+    assert(r.point('commandMast').y>3 && r.point('antenna').y<2)
+    r.dispose()
+  }
+})
+
+test('抛绳从手边伸至伤员，迷雾遮挡任何一端或中断作业都要撤下绳索',()=>{
+  const c={id:61,x:0,z:6,side:1}
+  const line={id:61,x:c.x,z:c.z,tension:0.35}
+  const m=individuals(1)[0]
+  Object.assign(m,{mode:'work',x:0,z:0})
+  const u=group({id:1,n:1,role:'medic',side:1,members:[m],action:{id:'rope',hands:2},job:'rope',service:{kind:'wound',line},assistId:61,work:0.1})
+  const s={t:0,units:[u],casualties:[c]},r=rig(s)
+  r.sync()
+  const head=r.point('lineEnd')
+  assert(head.z>1 && head.z<3 && head.y>1)
+  line.tension=1
+  r.sync()
+  assert(r.point('lineEnd').distanceTo(new T.Vector3(c.x,0.29,c.z))<0.001)
+  assert(r.count('rope')>=4)
+  assert(r.point('rope',1).distanceTo(r.point('hand',1))<0.001)
+  r.sync(0.05,v=>v!==c)
+  assert.equal(r.count('rope')+r.count('lineEnd'),0)
+  r.sync(0.05,()=>true,()=>false)
+  assert.equal(r.count('rope')+r.count('lineEnd'),0)
+  u.service=null
+  u.action=null
+  u.job=null
+  r.sync()
+  assert.equal(r.count('rope')+r.count('lineEnd'),0)
+  r.dispose()
+})
+
+test('包扎时双手靠近伤处，伤员有呼吸，死亡后停止。抬落担架时四手与把手同高',()=>{
+  const c={id:62,x:0.65,z:0.42,side:0}
+  const members=individuals(2)
+  for(const m of members)m.mode='work'
+  const u=group({id:1,n:2,role:'medic',yaw:1.2,members,action:{id:'treat',hands:2},job:'treat',service:{kind:'wound'},assistId:62,work:0.72})
+  const s={t:0,units:[u],casualties:[c]},r=rig(s)
+  r.sync()
+  assert.equal(r.count('dressing'),1)
+  assert.equal(r.count('bandage'),0)
+  assert(r.point('dressing').distanceTo(r.point('hand',1))<0.0001)
+  const alive = r.point('head0',2)
+  r.sync(0.35)
+  assert(alive.distanceTo(r.point('head0',2))>0.001)
+  c.dead=true
+  r.sync()
+  const still=r.point('head0',2)
+  r.sync(0.35)
+  assert(still.distanceTo(r.point('head0',2))<0.0001)
+  c.dead=false
+  c.stable=true
+  u.job='load'
+  u.action.id=u.service.mode='stretcher'
+  for(const job of ['load','recover']){
+    if(job==='recover') {
+      c.carrierId=u.id
+      u.job=job
+      u.action.id='treat'
+      u.carry='stretcher'
+    }
+    let first
+    for(let i=0;i<=20;i++){
+      u.work=0.05*i
+      r.sync()
+      if(job==='load' && i<10)continue
+      assert.equal(r.count('dressing'),0)
+      assert.equal(r.count('stretcher'),1)
+      assert.equal(r.count('body0patient'),1)
+      const y=r.point('stretcher').y
+      first??=y
+      assert(Math.abs(r.point('body0patient').y-y-0.169)<0.001)
+      for(let j=0;j<4;j++) {
+        const grip=r.point('stretcher',0,j%2?0.286:-0.286,0,j<2?1.184:-1.184)
+        // Instance order is bearer, patient, second bearer.
+        assert(grip.distanceTo(r.point('hand',j<2?j:j+2))<0.003)
+      }
+    }
+    const delta=r.point('stretcher').y-first
+    assert(job==='load'?delta>0.5:delta< -0.5)
+  }
+  r.dispose()
+})

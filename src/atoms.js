@@ -72,6 +72,7 @@ export const cards = Object.freeze(Object.fromEntries([
  card('short','短点射','短','射界通畅，已装填',.22,0,0,.85,1.07,'fire',true,0,.002,'casing','点射取消','single',{...bullet,pressure:.78}),
  card('long','长点射','压','持续压制，武器可用',.36,0,0,1,1.17,'fire',true,0,.003,'casing','压制中断','short',{...bullet,ammo:2,cost:'随身弹药 2 份',pressure:.68,breaks:[.33,.67]}),
  card('melee','枪托格斗','搏','徒步接敌，双手空闲，目标可触及',.82,2,0,.61,1.16,'low',false,0,.038,'noise','失去接触，挥击落空','reverse',{cost:'体力 · 不耗弹',breaks:[.24,.57,.86]}),
+ card('handoff','分发备弹','递','邻队缺弹，双方可安全停步',1.4,2,0,.13,.68,'crouch',false,0,.002,'','保留背囊余弹','guard',{pressure:.4,cost:'从背囊转交至多 4 份'}),
  card('reload','掩体换匣','换','有备弹，优先在掩体后操作',1.95,2,0,.16,.62,'crouch',false,0,.001,'noise','弹匣未就位','duck',{...fine,ammo:1,cost:'转入弹匣，不重复扣弹',pressure:.68}),
  card('jam','排除卡壳','卡','武器故障，双手可用',2.4,2,0,.2,.66,'crouch',false,0,.002,'noise','故障未排除','duck',fine),
  card('barrel','机枪换管','管','机枪过热，人员可操作',3.25,2,0,.29,.73,'crouch',false,0,.003,'noise','机枪继续停火','rest',{...fine,role:'mg'}),
@@ -193,7 +194,15 @@ function record(s, u, a, kind, reason = '', result = '') {
   const key = kind + '/' + c.id + (kind === 'degrade' ? '/' + reason : '')
   const prior = (u.atomNotes ??= {})[key]
   const gap =
-    kind === 'action' ? (c.id === 'walk' || c.id === 'guard' ? 18 : c.fire ? 5 : 2) : kind === 'degrade' ? 7 : 2
+    kind === 'action'
+      ? c.id === 'walk' || c.id === 'guard'
+        ? 18
+        : c.fire
+          ? 5
+          : 2
+      : kind === 'degrade'
+        ? 7
+        : 2
   if (prior != null && s.t - prior < gap) return
   u.atomNotes[key] = s.t
   const e = event(s, u, kind, c.name, reason, result, a.chain || '')

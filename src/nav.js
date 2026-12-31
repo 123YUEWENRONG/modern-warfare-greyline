@@ -1,8 +1,9 @@
+import { halfX as edgeX, halfZ as edgeZ } from './frontier.js'
 // Metric tactical routing. The simulation supplies a strategic destination for
 // each formation. The graph is shared, but every side owns its own observation
 // and traffic fields. No wall clock, view state or random stream is consulted.
-const X = 82,
-  Z = 55,
+const X = edgeX,
+  Z = edgeZ,
   W = 2 * X + 1,
   H = 2 * Z + 1,
   N = W * H,
@@ -99,6 +100,7 @@ export const navigation = {
   terrain: { foot: [1, 0.94, 1.49, 1.02, 1.24, 1.3], armor: [1.03, 0.79, 1.95, 2.6, 2.08, 1.85] },
   encumbrance: [0, 0, 0.45, 0, 0.26, 0.34],
   risk: { assault: 0.45, steady: 1.18, smoke: 0.8, flank: 1.12, auto: 0.87 },
+  wire: { radius: 0.8, pace: 0.3, detour: 2.6, risk: 0.4 },
   visibility: { minConfidence: 0.13, refresh: 0.7, obscuration: 0.79 },
   caution: { carrying: 0.65, suppression: 0.62, weakLink: 0.23, conserve: 0.27 },
   recheck: { blocked: 1.2, route: 3.8, stagger: 0.29 },
@@ -220,7 +222,7 @@ export class Nav {
           })
       }
       for (const u of s.units || []) {
-        if (u.side !== side || !u.n || u.disabled) continue
+        if (u.side !== side || !u.n || u.disabled || u.transit) continue
         disc(u, vehicle(u) ? 4.2 : 2.9, (i, d) => {
           traffic[i] += 1 - d
         })
@@ -308,6 +310,7 @@ export class Nav {
     this.works = (this.sim.works || []).filter((w) => w.status === 'done')
     this.barriers = this.works.filter((w) => w.kind === 'barrier')
     this.trenches = this.works.filter((w) => w.kind === 'trench')
+    this.wires = this.works.filter((w) => w.kind === 'wire')
     this.walls = this.works.filter((w) => w.kind === 'wall')
     this.routesBySide = [0, 1, null].map((side) => {
       const barriers = this.barriers.filter((w) => side == null || w.side === side || w.known?.[side])
@@ -332,7 +335,15 @@ export class Nav {
           stamp(w, (i, r) => {
             if (r <= 1.1) surface[i] = 3
           })
-      return { barriers, clearance, surface }
+      // Do not add unreported enemy wire to planning fields. Keep the
+      // underlying terrain intact for vehicles and the actual crossing.
+      const wires = this.wires.filter((w) => w.side === side || w.known?.[side])
+      const wire = wires.length ? new Uint8Array(N) : null
+      for (const w of wires)
+        stamp(w, (i, r) => {
+          if (r <= navigation.wire.radius + 0.2) wire[i] = 1
+        })
+      return { barriers, clearance, surface, wire, wires }
     })
     // A riverbank constrains movement but offers no hard cover or occlusion.
     this.shelter = this.protection.slice()
@@ -345,6 +356,7 @@ export class Nav {
     }
   }
   los(a, b, ignoreSmoke = false) {
+    if (a.transit || b.transit) return false
     const x = a.x,
       z = a.z,
       v = b.x - x,
@@ -473,7 +485,12 @@ export class Nav {
     const open = 1 - this.shelter[i]
     const risk = Math.max(this.heat[side][i] * (1 - 0.8 * this.obscured[i]), this.evidence[side][i])
     return clamp(
-      0.07 + open * 0.23 + risk * 0.54 + 0.09 * this.traffic[side][i] + (this.surface[i] === 2 ? 0.13 : 0),
+      0.07 +
+        open * 0.23 +
+        risk * 0.54 +
+        0.09 * this.traffic[side][i] +
+        (this.surface[i] === 2 ? 0.13 : 0) +
+        (this.routesBySide[side].wire?.[i] ? navigation.wire.risk : 0),
       0,
       0.97,
     )
@@ -559,8 +576,11 @@ export class Nav {
         const soft = exposure * caution * (1 - navigation.visibility.obscuration * this.obscured[j])
         const crowd = traffic[j] * (evac ? 0.18 : 0.33)
         const turn = parent[i] >= 0 && i - parent[i] !== dirs[k] ? steer : 0
+        const wire = !armor && fields.wire?.[j] ? navigation.wire.detour : 0
         const total =
-          g[i] + (terrain[fields.surface[j]] + soft + narrow + crowd) * (k >= 4 ? Math.SQRT2 : 1) + turn
+          g[i] +
+          (terrain[fields.surface[j]] + soft + narrow + crowd + wire) * (k >= 4 ? Math.SQRT2 : 1) +
+          turn
         if (open.pos[j] !== -1 && total >= g[j]) continue
         g[j] = total
         parent[j] = i
@@ -580,7 +600,16 @@ export class Nav {
     let cursor = u
     for (let i = 0; i < raw.length; ) {
       let j = Math.min(raw.length - 1, i + (armor ? 5 : 3))
-      while (j >= i && !this.clear(cursor, raw[j], r, u.side)) j--
+      // Preserve detours around known wire during path smoothing. Keep
+      // the next adjacent cell as a fallback when crossing is unavoidable.
+      while (
+        j >= i &&
+        (!this.clear(cursor, raw[j], r, u.side) ||
+          (!armor &&
+            j > i &&
+            fields.wires.some((w) => crossesWork(w, cursor, raw[j], navigation.wire.radius))))
+      )
+        j--
       if (j < i) break
       cursor = raw[j]
       if (!route.length || dist2(route.at(-1), cursor) > 0.0001) route.push(cursor)
@@ -672,7 +701,7 @@ export class Nav {
     let bias = 0,
       yielding = 1
     for (const other of this.sim.units || []) {
-      if (other === u || !other.n || other.disabled || other.wreck) continue
+      if (other === u || other.transit || !other.n || other.disabled || other.wreck) continue
       const ex = other.x - u.x,
         ez = other.z - u.z
       const safe = (v ? 1.62 : 1.04) + (vehicle(other) ? 1.62 : 1.04)
@@ -689,6 +718,12 @@ export class Nav {
     const surf = this.routesBySide[2].surface[cell(u.x, u.z)]
     let pace = (v ? navigation.pace.armor : navigation.pace.foot)[surf]
     if (!v && this.walls.some((w) => workGap(w, u.x, u.z) < 0.55)) pace *= 0.65
+    // Slowing is physical, independent of who built the obstacle or who
+    // has received a report. A strand takes effect only after completion.
+    if (!v && this.wires.some((w) => w.status === 'done' && workGap(w, u.x, u.z) <= navigation.wire.radius)) {
+      pace *= navigation.wire.pace
+      u.replan = '铁丝网 · 减速通过'
+    } else if (u.replan === '铁丝网 · 减速通过') u.replan = '已离网 · 恢复机动'
     const inertia =
       v && Number.isFinite(u.yaw)
         ? Math.max(0.51, 0.75 + 0.25 * (sx * Math.sin(u.yaw) + sz * Math.cos(u.yaw)))

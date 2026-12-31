@@ -1,15 +1,17 @@
+import { inSector } from './command.js'
 // Independent soldiers share orders, the squad's weapon cycle and its finite
 // supply ledger. Their choices belong to the fixed simulation, never the rig.
 // No decision here advances the battle's random number stream.
 import { event, cards } from './atoms.js'
-import { weapons } from './doctrine.js'
+import { weapons, balance } from './doctrine.js'
+import { buddyRules, blocked, sideStep, team, neighbours, stepAside } from './buddies.js'
 
 const clamp = (v, min = 0, max = 1) => Math.max(min, Math.min(max, v))
 const dist2 = (a, b) => (a.x - b.x) ** 2 + (a.z - b.z) ** 2
 const angle = (a, b) => Math.atan2(b.x - a.x, b.z - a.z)
 const vehicle = (u) => ['apc', 'tow', 'supply'].includes(u.role)
 const exists = (u) => u && u.n > 0 && !u.wreck && !u.disabled
-const radius = 0.21
+const radius = buddyRules.radius
 function sample(n) {
   n = Math.imul(n ^ (n >>> 16), 0x7feb352d)
   n = Math.imul(n ^ (n >>> 15), 0x846ca68b)
@@ -54,15 +56,20 @@ function slot(u, m, rank) {
     u.n === 1
       ? 0
       : (rank % 2 ? -1 : 1) *
-        (narrow ? 0.18 : 0.62 + 0.29 * m.bias + 0.26 * (rank >> 1)) *
+        (narrow ? 0.18 : 0.62 + 0.49 * m.bias + 0.24 * (rank >> 1)) *
         (u.action?.id === 'evade' ? 1.8 : 1)
-  const lag = u.n === 1 ? 0 : (narrow ? 0.92 * rank : 1.06 * (rank >> 1) + 0.23 * (rank % 2)) + 0.15 * m.bias
+  const lag = u.n === 1 ? 0 : (narrow ? 0.92 * rank : 1.08 * (rank >> 1) + 0.3 * (rank % 2)) + 0.32 * m.bias
   return {
     x: u.x + Math.cos(heading) * offset - Math.sin(heading) * lag,
     z: u.z - Math.sin(heading) * offset - Math.cos(heading) * lag,
   }
 }
 function deploy(s, u) {
+  u.fileTeam = null
+  u.filePace = 1
+  u.lastGuardId = null
+  u.nextSignal = 0
+  u.exposedAdvance = false
   u.fileHeading = u.yaw
   u.filePath = [{ x: u.x, z: u.z }]
   let rank = 0
@@ -74,6 +81,10 @@ function deploy(s, u) {
     m.x = q.x
     m.z = q.z
     m.yaw = u.yaw
+    m.partnerId = m.targetId = m.memory = null
+    m.fileGuard = false
+    m.shiftUntil = m.seekUntil = 0
+    m.seen.length = 0
     m.destination = null
     m.nextThink = 0
   }
@@ -92,6 +103,7 @@ export function initMembers(s, u) {
         name: u.name + '·' + String(slot + 1).padStart(2, '0'),
         bias,
         hp: 100,
+        plate: u.kit === 'plate',
         ammo: 0,
         training: clamp(u.training * (0.94 + 0.12 * sample(seed + 1)), 0.45, 1.25),
         morale: clamp(u.morale + 0.08 * (bias - 0.5)),
@@ -137,8 +149,17 @@ export function memberSight(s, u, t, range) {
   return false
 }
 
+// A stored aim point can outlive the observation by several simulation
+// ticks. Recheck the actual source at trigger time, including link loss.
+function confirmed(s, u, t) {
+  if (u.seen.includes(t.id) || (dist2(u, t) <= 3.6 ** 2 && s.nav.los(u, t))) return true
+  if (u.link <= balance.link.fire || !['at', 'mg', 'sniper'].includes(u.role)) return false
+  return s.intel[u.side].some(
+    (q) => q.id === t.id && !q.disabled && q.confidence > 0.68 && s.t - q.time < 1.2,
+  )
+}
 function authorized(s, u, t, m) {
-  if (!exists(t) || t.side === u.side) return false
+  if (!exists(t) || t.side === u.side || !inSector(u, t)) return false
   const weapon = s.weapon(u, t),
     range = weapons[weapon][0]
   const r = dist2(m, t)
@@ -158,7 +179,9 @@ function observe(s, u, m) {
   // The squad passes candidate sightings only. A soldier at a different
   // corner cannot act on a teammate's line of sight through solid cover.
   const range =
-    u.sight * (1 - 0.22 * m.suppression - 0.12 * m.fatigue) * (1 - 0.08 * s.weather.wet - 0.05 * s.weather.snow)
+    u.sight *
+    (1 - 0.22 * m.suppression - 0.12 * m.fatigue) *
+    (1 - 0.08 * s.weather.wet - 0.05 * s.weather.snow)
   for (const id of u.seen) {
     const t = s.units[id - 1]
     if (!exists(t) || t.side === u.side) continue
@@ -179,7 +202,25 @@ function observe(s, u, m) {
     }
   }
   m.targetId = best?.id ?? null
-  m.cover = s.nav.cover(m, best)
+  // Last observation is a value snapshot, never a live pointer. Direction
+  // and cover remain meaningful for a short time after contact breaks.
+  if (best) {
+    m.memory = {
+      x: best.x,
+      z: best.z,
+      at: s.t,
+      until:
+        s.t +
+        buddyRules.recall *
+          (0.64 +
+            0.41 * m.training +
+            0.19 * m.bias -
+            0.26 * m.suppression -
+            0.16 * m.fatigue -
+            0.11 * s.weather.wet),
+    }
+  } else if (m.memory?.until <= s.t) m.memory = null
+  m.cover = s.nav.cover(m, best || m.memory)
   return best
 }
 
@@ -192,21 +233,14 @@ function firingLine(s, u, m, t) {
     (m.suppression > 0.8 || m.fatigue > 0.94 || m.mode === 'rest' || (m.mode === 'seek' && m.moving))
   )
     return false
-  // Avoid firing across another file within the same squad.
-  const x = t.x - m.x,
-    z = t.z - m.z,
-    rr = x * x + z * z || 1
-  for (const p of u.members) {
-    if (p === m || !p.hp) continue
-    const t = ((p.x - m.x) * x + (p.z - m.z) * z) / rr
-    if (t > 0.01 && t < 0.98 && (m.x + x * t - p.x) ** 2 + (m.z + z * t - p.z) ** 2 < 0.24 ** 2) return false
-  }
-  return true
+  if (!close && m.mode === 'shift' && m.moving) return false
+  return !blocked(s, u, m, t)
 }
 function merit(s, m, t) {
   return (
     (m.targetId === t.id ? 1 : 0) +
     (m.mode === 'guard' || m.mode === 'aim' ? 0.8 : 0) +
+    (m.fileGuard ? 1.2 : 0) +
     m.training +
     m.morale +
     0.55 * m.cover -
@@ -220,7 +254,7 @@ function merit(s, m, t) {
 export function memberAim(s, u, t) {
   if (!exists(u)) return null
   if (!current(s, u)) return t
-  if (!t || u.jammed || u.carry || u.servicing || u.towId || !u.ammo) return null
+  if (!t || u.jammed || u.carry || u.servicing || u.towId || !u.ammo || !confirmed(s, u, t)) return null
   let selected = null,
     choice = null,
     best = -Infinity
@@ -246,7 +280,16 @@ export function memberAim(s, u, t) {
 export function memberShooter(s, u, t) {
   if (!exists(u)) return null
   if (!current(s, u)) return u
-  if (!exists(t) || u.jammed || u.carry || u.towId || u.servicing || u.action?.hands === 2) return null
+  if (
+    !exists(t) ||
+    u.jammed ||
+    u.carry ||
+    u.towId ||
+    u.servicing ||
+    u.action?.hands === 2 ||
+    !confirmed(s, u, t)
+  )
+    return null
   let selected = null,
     best = -Infinity
   for (const m of u.members) {
@@ -289,9 +332,18 @@ export function memberFire(s, u, t, spent) {
   m.posture = 'fire'
   m.fatigue = clamp(m.fatigue + 0.012)
   intent(m, 'fire', '开火', '射界复核通过')
-  entry(s, u, m, 'action', '开火', m.reason, '消耗 ' + spent + ' 份 · 个人余弹 ' + m.ammo, u.lastAction?.chain)
+  entry(
+    s,
+    u,
+    m,
+    'action',
+    '开火',
+    m.reason,
+    '消耗 ' + spent + ' 份 · 个人余弹 ' + m.ammo,
+    u.lastAction?.chain,
+  )
 }
-export function memberHit(s, u, damage, attacker) {
+export function memberHit(s, u, damage, attacker, smallArms = false) {
   if (!current(s, u)) return null
   const direct = attacker?.lastShot === s.t && attacker.lastShotTarget === u.id
   const origin = (direct && attacker.members?.find((m) => m.id === attacker.shooterId)) || attacker
@@ -303,7 +355,10 @@ export function memberHit(s, u, damage, attacker) {
     if (!m.hp) continue
     total += m.hp
     n++
-    const exposed = !origin || s.nav.los(origin, m)
+    const exposed = !origin || s.nav.los(origin, m, true)
+    // A marker on an open road is not a hitbox for soldiers who have
+    // already reached hard cover. Smoke conceals but does not stop rounds.
+    if (!exposed && direct && smallArms) continue
     const value =
       (exposed ? 5 : 0) -
       s.nav.cover(m, origin) +
@@ -316,17 +371,44 @@ export function memberHit(s, u, damage, attacker) {
       best = value
     }
   }
-  if (!selected) return null
+  if (!selected) {
+    if (!n || !direct || !smallArms) return null
+    if (!(u.coverWarn > s.t)) {
+      event(s, u, 'counter', '直射受阻', '队员已躲入实体掩体', '仅受压制 · 人员与护板完好')
+      u.coverWarn = s.t + 6
+    }
+    return { lost: false, protected: true, hp: total / n, x: u.x, z: u.z }
+  }
   const m = selected
   m.lastHit = s.t
   m.suppression = clamp(m.suppression + 0.31)
   m.morale = clamp(m.morale - 0.15)
   m.nextThink = 0
+  if (smallArms && m.plate && damage > 0) {
+    m.plate = false
+    u.plates--
+    s.stats[u.side].plateHits++
+    const absorbed = Math.round(0.6 * damage)
+    damage *= 0.4
+    entry(
+      s,
+      u,
+      m,
+      'counter',
+      '护板破损',
+      '挡下 ' + absorbed + ' 点轻武器伤害',
+      '本队完好护板 ' + u.plates + ' 块',
+    )
+  }
   total -= Math.min(m.hp, damage)
   m.hp = Math.max(0, m.hp - damage)
   if (!m.hp) {
+    if (m.plate) u.plates--
     n--
     m.aidId = null
+    m.memory = null
+    m.partnerId = null
+    m.fileGuard = false
     m.moving = m.firing = false
     m.targetId = null
     m.ammo = 0
@@ -384,7 +466,8 @@ function shelter(s, u, m, t, hide) {
     if (value <= score) continue
     if (
       u.members.some(
-        (p) => p !== m && p.hp > 0 && (dist2(p, q) < 0.42 || (p.destination && dist2(p.destination, q) < 0.3)),
+        (p) =>
+          p !== m && p.hp > 0 && (dist2(p, q) < 0.42 || (p.destination && dist2(p.destination, q) < 0.3)),
       )
     )
       continue
@@ -402,13 +485,13 @@ function availablePatient(u, c) {
     !c.compress &&
     !c.evacuated &&
     c.carrierId == null &&
-    c.responding == null &&
+    (c.responding == null || c.enRoute === true) &&
     dist2(c, u) < 11
   )
 }
 function tryAid(s, u, m, t) {
   // One nearby survivor can dress a squadmate while a second keeps watch.
-  // Relinquish immediately if a regular rescue crew picks up the job.
+  // Continue first aid while a medic is en route. Yield on arrival.
   if (
     u.n < 2 ||
     u.service ||
@@ -416,6 +499,7 @@ function tryAid(s, u, m, t) {
     u.constructId ||
     u.carry ||
     u.firing ||
+    u.action?.hands === 2 ||
     u.suppression > 0.38 ||
     m.suppression > 0.38 ||
     m.fatigue > 0.82 ||
@@ -426,10 +510,42 @@ function tryAid(s, u, m, t) {
   if (u.members.some((p) => p !== m && p.hp && p.mode === 'aid')) return false
   const c = s.casualties.find((c) => availablePatient(u, c) && dist2(m, c) < 7 && s.nav.clear(m, c, radius))
   if (!c) return false
+  // The closest capable survivor responds. Low stamina, injury and leaving
+  // an exposed sector unattended can make another survivor a better choice.
+  if (m.aidId !== c.id) {
+    const cost = (p) =>
+      dist2(p, c) + p.fatigue * 1.7 + p.suppression * 2 + (100 - p.hp) / 60 + (p.targetId && p.ammo ? 2 : 0)
+    const value = cost(m)
+    for (const p of u.members) {
+      if (
+        p === m ||
+        !p.hp ||
+        p.suppression > 0.38 ||
+        p.fatigue > 0.82 ||
+        p.firing ||
+        p.morale < 0.25 ||
+        s.t - p.lastHit < 0.8 ||
+        dist2(p, c) >= 7 ||
+        !s.nav.clear(p, c, radius) ||
+        (p.targetId && p.memory && dist2(p, p.memory) < 100)
+      )
+        continue
+      if (cost(p) < value || (cost(p) === value && p.id < m.id)) return false
+    }
+  }
   if (m.aidId !== c.id) {
     m.aidId = c.id
     m.aidTime = 0
-    entry(s, u, m, 'team', '就地急救', '本组伤员尚无人接手', '同伴警戒', 'aid-' + c.id)
+    entry(
+      s,
+      u,
+      m,
+      'team',
+      '就地急救',
+      c.enRoute ? '救护分队赶来途中' : '本组伤员尚无人接手',
+      '同伴警戒',
+      'aid-' + c.id,
+    )
   }
   m.destination = dist2(c, m) > 0.7 ? { x: c.x, z: c.z } : null
   m.yaw = angle(m, c)
@@ -438,7 +554,13 @@ function tryAid(s, u, m, t) {
 }
 function dress(s, u, m, dt) {
   const c = s.casualties.find((p) => p.id === m.aidId)
-  if (!c || !availablePatient(u, c) || m.suppression > 0.46 || u.action?.hands === 2) {
+  if (
+    !c ||
+    !availablePatient(u, c) ||
+    m.suppression > 0.46 ||
+    u.suppression > 0.38 ||
+    u.action?.hands === 2
+  ) {
     m.nextThink = 0
     return
   }
@@ -464,8 +586,11 @@ function dress(s, u, m, dt) {
   m.nextThink = 0
 }
 function decide(s, u, m, rank, moving) {
-  const t = observe(s, u, m)
-  m.nextThink = s.t + 0.24 + 0.22 * m.bias
+  const t = m.targetId ? s.units[m.targetId - 1] : null
+  const last = m.destination
+  const contact = t || m.memory
+  const peer = m.partnerId && u.members.find((p) => p.id === m.partnerId)
+  m.nextThink = s.t + 0.24 + 0.22 * m.bias + 0.09 * m.suppression + 0.08 * m.fatigue
   m.destination = null
   const a = u.action
   const operator =
@@ -473,7 +598,7 @@ function decide(s, u, m, rank, moving) {
     (rank === 1 && (u.carry === 'stretcher' || (u.job === 'load' && u.service?.mode === 'stretcher')))
   const far = dist2(u, m) > 10
   const handling = u.carry || a?.hands === 2 || a?.id === 'melee' || (u.job === 'construct' && u.work > 0)
-  m.yaw = t ? angle(m, t) : u.fileHeading + m.sector
+  m.yaw = contact ? angle(m, contact) : u.fileHeading + m.sector
   if (handling && operator) {
     m.destination = moving || far || u.carry ? follow(s, u, m, rank) : null
     m.yaw = u.yaw
@@ -485,52 +610,114 @@ function decide(s, u, m, rank, moving) {
     )
   }
   if (m.firing) return intent(m, 'fire', '开火', '完成本轮射击')
+  if (!far && t && dist2(m, t) < 12) {
+    return intent(m, 'aim', '近距自卫', m.ammo ? '威胁接近 · 等待射界' : '个人弹药耗尽 · 近距警戒')
+  }
   if (far) {
     m.destination = follow(s, u, m, rank)
     return intent(m, 'move', '归队', '重新接近本组')
   }
-  if (t && dist2(m, t) < 12) {
-    return intent(m, 'aim', '近距自卫', m.ammo ? '威胁接近 · 等待射界' : '个人弹药耗尽 · 近距警戒')
-  }
+  const keepStep = last && dist2(m, last) > 0.02 && dist2(u, last) < 10 && s.nav.clear(m, last, radius)
   if (m.suppression > 0.6 || m.morale < 0.25 || s.t - m.lastHit < 0.8) {
-    m.destination = shelter(s, u, m, t, true)
+    if (m.mode === 'seek' && keepStep && s.t < m.seekUntil) m.destination = last
+    else {
+      m.destination = shelter(s, u, m, contact, true)
+      m.seekUntil = s.t + 1.65
+    }
     return intent(
       m,
       'seek',
       m.destination ? '寻找掩体' : '低姿隐蔽',
-      m.morale < 0.25 ? '士气低落' : '受到火力压制',
+      m.morale < 0.25 ? '士气低落' : s.t - m.lastHit < 0.8 ? '中弹 · 暂避' : '受到火力压制',
     )
   }
   if (!moving && m.fatigue > 0.84) return intent(m, 'rest', '轮休', '体力不足 · 让同伴接替')
   if (!moving && s.casualties.length && tryAid(s, u, m, t)) return
-  const paired = u.n > 1
-  const watch = paired && (rank + Math.floor(s.t / 1.35) + u.id) % 2 === 0
-  if (moving) {
-    if (watch && t && m.ammo && dist2(m, u) < 3 && s.t - m.lastShot > 1.1) {
-      return intent(m, 'guard', '交替掩护', '同伴机动 · 保留观察射界')
+  if (m.fileGuard && peer) {
+    return intent(m, 'guard', '交替掩护', peer.name + ' 机动 · 保持射界')
+  }
+  // Do not abandon a lateral step halfway through because the next
+  // staggered decision saw the muzzle clear for one frame.
+  if (m.mode === 'shift' && t && s.t < m.shiftUntil && keepStep) {
+    m.destination = last
+    return intent(m, 'shift', '侧移换位', '先让出友军射线，再复核目标')
+  }
+  if (!moving && t && m.ammo && !handling && authorized(s, u, t, m) && blocked(s, u, m, t)) {
+    if (!(m.checkLane > s.t)) {
+      m.checkLane = s.t + 0.72 + 0.32 * m.bias
+      m.destination = sideStep(s, u, m, t)
+      if (m.destination) {
+        m.shiftUntil = s.t + buddyRules.shift
+        return intent(m, 'shift', '侧移换位', '同伴挡住射线 · 暂缓射击')
+      }
     }
+    return intent(m, 'guard', '等待净空', '射线受阻且无安全换位点 · 保留弹药')
+  }
+  if (moving) {
     m.destination = follow(s, u, m, rank)
-    const bound = !!(t || a?.id === 'bound' || u.drill?.mode === 'bound')
-    return intent(m, bound ? 'bound' : 'move', bound ? '短跃进' : '跟进', bound ? '交替转移' : '保持队形与通路')
+    if (a?.id === 'reverse')
+      return intent(m, 'move', '倒退转移', contact ? '观察威胁方向 · 逐步撤出' : '保持朝向 · 避免转身暴露')
+    const bound = !!(t || peer || a?.id === 'bound' || u.drill?.mode === 'bound')
+    return intent(
+      m,
+      bound ? 'bound' : 'move',
+      bound ? '短跃进' : '跟进',
+      peer
+        ? peer.name + ' 掩护 · 先行'
+        : t && u.exposedAdvance
+          ? '缺少掩护 · 降速前出'
+          : bound
+            ? '交替转移'
+            : '保持队形与通路',
+    )
+  }
+  if (m.mode === 'seek' && keepStep && s.t < m.seekUntil) {
+    m.destination = last
+    return
   }
   if (t && m.ammo && m.cover < 0.28 && s.t >= (m.nextCover || 0)) {
     m.nextCover = s.t + 2.6 + m.bias
     m.destination = shelter(s, u, m, t, false)
-    if (m.destination) return intent(m, 'seek', '移向掩体', '寻找有射界的位置')
+    if (m.destination) {
+      m.seekUntil = s.t + 1.45
+      return intent(m, 'seek', '移向掩体', '寻找有射界的位置')
+    }
   }
-  if (t && m.ammo)
+  if (t && m.ammo) {
+    const watch =
+      handling ||
+      u.members.some(
+        (p) =>
+          p !== m &&
+          p.hp &&
+          (p.mode === 'aid' || p.mode === 'rest' || p.mode === 'shift' || p.mode === 'seek' || !p.ammo),
+      )
     return intent(
       m,
       watch ? 'guard' : 'aim',
       watch ? '掩护' : '观察目标',
-      handling ? '掩护同伴作业' : '本地目视 · 复核射界',
+      handling ? '掩护同伴作业' : watch ? '掩护同伴 · 保持射界' : '本地目视 · 复核射界',
     )
+  }
+  if (m.memory && !t) {
+    // Sweep about the last observed bearing. Do not follow the hidden unit.
+    const age = s.t - m.memory.at
+    m.yaw += Math.sign(m.sector) * Math.sin(age * (2.1 + m.bias)) * Math.min(0.46, age * 0.18)
+    return intent(m, 'check', '复查方位', '目视中断 · 复查最后方位，禁止盲射')
+  }
   if (handling || u.service || u.constructId || u.nodeJob || u.drill?.mode === 'guard') {
     return intent(m, 'guard', '外围警戒', '同组队员作业中')
   }
-  return intent(m, 'watch', '分区观察', m.ammo ? '警戒本侧视野' : '个人弹药耗尽 · 观察通报')
+  const helper = u.members.find((p) => p.hp && p.mode === 'aid')
+  return intent(
+    m,
+    'watch',
+    helper ? '掩护急救' : '分区观察',
+    helper ? helper.name + ' 正在救护 · 警戒本侧' : m.ammo ? '警戒本侧视野' : '个人弹药耗尽 · 观察通报',
+  )
 }
-function walk(s, u, m, rank, dt) {
+
+function walk(s, u, m, rank, dt, nearby) {
   if (m.mode === 'move' || m.mode === 'bound' || (m.mode === 'work' && m.destination))
     m.destination = follow(s, u, m, rank)
   const q = m.destination
@@ -539,20 +726,36 @@ function walk(s, u, m, rank, dt) {
   const gap = Math.sqrt(dist2(m, q))
   if (gap < 0.09) return
   const lag = dist2(u, m) > 7
-  const pace = lag ? 4.8 : m.mode === 'bound' ? 3.9 : m.mode === 'seek' ? 1.8 : 3.35
-  const speed = pace * m.speed * (1 - m.fatigue * 0.18 - u.load * 0.11 - 0.2 * m.suppression)
+  const pace = lag
+    ? 4.8
+    : m.mode === 'bound'
+      ? 3.9
+      : m.mode === 'seek'
+        ? 1.8
+        : m.mode === 'shift'
+          ? 1.52
+          : 3.35
+  const wound = 1 - clamp((90 - m.hp) / 90) * (lag ? 0.22 : 0.38)
+  const speed = pace * m.speed * wound * (1 - m.fatigue * 0.18 - u.load * 0.11 - 0.2 * m.suppression)
   const step = Math.min(1, (speed * dt) / gap)
-  const next = { x: m.x + (q.x - m.x) * step, z: m.z + (q.z - m.z) * step }
+  const next = stepAside(s, m, { x: m.x + (q.x - m.x) * step, z: m.z + (q.z - m.z) * step }, nearby, lag)
+  if (!next) {
+    m.state = '避让同伴'
+    return
+  }
   if (!s.nav.clear(m, next, radius)) {
     m.nextThink = 0
     m.destination = null
     return
   }
-  if (!m.targetId || m.mode === 'bound') m.yaw = angle(m, q)
+  if (u.action?.id === 'reverse') {
+    if (!m.targetId && !m.memory) m.yaw = u.yaw
+  } else if ((!m.targetId && !(m.memory && m.mode === 'seek')) || m.mode === 'bound') m.yaw = angle(m, next)
   m.x = next.x
   m.z = next.z
   m.moving = true
 }
+
 function adjust(s, u, m, dt) {
   const stress = u.suppression * (1 - 0.36 * m.cover)
   m.suppression = clamp(m.suppression + (stress - m.suppression) * dt * (m.suppression > stress ? 0.54 : 2))
@@ -562,7 +765,13 @@ function adjust(s, u, m, dt) {
   m.fatigue = clamp(
     m.fatigue +
       dt *
-        ((m.moving ? 0.006 + 0.003 * u.load : m.mode === 'rest' ? -0.036 : m.firing ? 0.002 : -0.006) +
+        ((m.moving
+          ? 0.006 + 0.003 * u.load + (m.mode === 'bound' ? 0.005 : 0) + (100 - m.hp) * 0.00006
+          : m.mode === 'rest'
+            ? -0.036
+            : m.firing
+              ? 0.002
+              : -0.006) +
           0.04 * (u.fatigue - m.fatigue)),
   )
   m.posture = m.firing
@@ -574,10 +783,19 @@ function adjust(s, u, m, dt) {
         : m.suppression > 0.65 || u.action?.id === 'lowCrawl'
           ? 'crawl'
           : m.moving
-            ? m.suppression > 0.3 || u.action?.id === 'trench'
+            ? m.mode === 'shift' ||
+              (m.mode === 'seek' && !!m.memory) ||
+              m.suppression > 0.3 ||
+              u.action?.id === 'reverse' ||
+              u.action?.id === 'trench'
               ? 'low'
               : 'walk'
-            : m.targetId || m.cover > 0.25 || m.mode === 'aid' || m.mode === 'rest' || m.mode === 'seek'
+            : m.targetId ||
+                m.mode === 'check' ||
+                m.cover > 0.25 ||
+                m.mode === 'aid' ||
+                m.mode === 'rest' ||
+                m.mode === 'seek'
               ? 'crouch'
               : 'idle'
 }
@@ -585,36 +803,89 @@ export function thinkMembers(s, u, dt = 0.1) {
   if (!current(s, u)) return
   const moving = track(u)
   const action = u.action?.id
+  // Observe from the positions at the beginning of the tick. Signal the
+  // handover before anyone moves to keep soldier ordering from moving a
+  // firing lane across a teammate during the very same decision pass.
   let rank = 0
   for (const m of u.members) {
     if (!m.hp) continue
     m.firing = s.t - m.lastShot < 0.28
-    if (
-      s.t >= m.nextThink ||
+    const acting =
       m.assigned !== action ||
       m.rank !== rank ||
       m.firing ||
+      m.inMotion !== moving ||
       (m.mode === 'fire' && !m.firing) ||
-      m.inMotion !== moving
-    ) {
+      (m.memory && m.memory.until <= s.t) ||
+      (m.targetId && !u.seen.includes(m.targetId)) ||
+      (m.aidId != null && !s.casualties.some((c) => c.id === m.aidId && availablePatient(u, c)))
+    if (acting) m.nextThink = 0
+    if (s.t >= m.nextThink) observe(s, u, m)
+    rank++
+  }
+  team(s, u, moving, entry, authorized)
+  rank = 0
+  let active = moving
+  for (const m of u.members) {
+    if (!m.hp) continue
+    if (s.t >= m.nextThink) {
       const previous = m.mode
+      if (m.memory?.at !== s.t && m.targetId) observe(s, u, m)
       decide(s, u, m, rank, moving)
       m.lastDecision = s.t
       m.assigned = action
       m.rank = rank
       m.inMotion = moving
       if (m.aidId != null && m.mode !== 'aid') {
-        entry(s, u, m, 'interrupt', '就地急救', '作业条件改变', '保留医疗物资 · 重新评估', 'aid-' + m.aidId)
+        const c = s.casualties.find((p) => p.id === m.aidId)
+        const relief = c?.responding != null && !c.enRoute
+        entry(
+          s,
+          u,
+          m,
+          relief ? 'team' : 'interrupt',
+          '就地急救',
+          relief ? '救护分队到场' : '作业条件改变',
+          relief ? '让出位置 · 转入警戒' : '保留医疗物资 · 重新评估',
+          'aid-' + m.aidId,
+        )
         m.aidId = null
       }
+      if (previous !== m.mode && ['shift', 'check'].includes(m.mode) && !(m.laneLog > s.t)) {
+        entry(
+          s,
+          u,
+          m,
+          'action',
+          m.state,
+          m.reason,
+          m.mode === 'check' ? '等待重新确认' : '换位后复核',
+          u.drill?.chain,
+        )
+        m.laneLog = s.t + 12
+      }
       if (previous !== m.mode && ['seek', 'guard', 'bound', 'rest'].includes(m.mode) && !(m.logAfter > s.t)) {
-        entry(s, u, m, 'action', m.state, m.reason, m.targetId ? '保持目视' : '按本地条件判断', u.drill?.chain)
+        entry(
+          s,
+          u,
+          m,
+          'action',
+          m.state,
+          m.reason,
+          m.targetId ? '保持目视' : '按本地条件判断',
+          m.partnerId ? u.fileTeam?.chain : u.drill?.chain,
+        )
         m.logAfter = s.t + 24
       }
     }
-    walk(s, u, m, rank, dt)
+    if (m.destination || m.mode === 'move' || m.mode === 'bound') active = true
+    rank++
+  }
+  const nearby = active ? neighbours(s, u) : null
+  for (const m of u.members) {
+    if (!m.hp) continue
+    walk(s, u, m, m.rank, dt, nearby)
     if (m.mode === 'aid') dress(s, u, m, dt)
     adjust(s, u, m, dt)
-    rank++
   }
 }

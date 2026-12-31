@@ -1,3 +1,4 @@
+import { settle } from './operation.js'
 // Campaign checkpoints store the deployment, then a timestamped command log.
 // Restoring a checkpoint never feeds renderer state back into tactical choices.
 const cap = (v, min = 0, max = 1) => Math.min(max, Math.max(min, v))
@@ -8,7 +9,15 @@ export function fresh(seed = 337) {
     stage: 0,
     theater: 'village',
     scale: 'standard',
+    redKit: 'standard',
+    blueKit: 'standard',
+    redForce: 'field',
+    blueForce: 'ridge',
     sequence: 'ABC',
+    difficulty: 'training',
+    budget: 'normal',
+    mission: 'normal',
+    assist: false,
     seed,
     baseSeed: seed,
     doctrine: 'maneuver',
@@ -33,10 +42,11 @@ export function procurement(c) {
       '补充兵员',
       '兵力补至满编，优先接回伤员',
       2,
-      c.strength < 0.999,
+      c.strength < 0.999 || (c.operation && c.hospital > 0),
       () => {
         c.strength = 1
         c.hospital = 0
+        for (const r of c.roll || []) r.wait = 0
       },
     ],
     [
@@ -98,6 +108,7 @@ export function procurement(c) {
       1,
       c.morale < 0.999,
       () => {
+        for (const r of c.roll || []) r.strain = 0
         c.morale = 1
         c.experience = cap(c.experience + 0.1)
       },
@@ -120,7 +131,7 @@ export function after(c, s, debug) {
   copy.hqHealth = cap((hq?.hp || 0) / 100, 0.25)
   copy.strength = cap(
     c.strength -
-      (stats.killed + stats.wounded - 0.5 * stats.evacuated) / (c.scale === 'large' ? 52 : 28) +
+      (stats.killed + stats.wounded - 0.5 * stats.evacuated) / (c.scale === 'large' ? 61 : 37) +
       0.045,
     0.5,
   )
@@ -129,11 +140,21 @@ export function after(c, s, debug) {
   copy.experience = cap(c.experience + (s.result.win ? 0.18 : 0.09))
   copy.morale = cap(s.command[0].morale * 0.75 + 0.18, 0.52, 0.97)
   copy.points = Math.min(8, c.points + (s.result.win ? 4 : 3))
-  copy.history.push({ ...stats, win: s.result.win, t: s.t, debug, stage: s.stage, theater: c.theater })
+  copy.history.push({
+    ...stats,
+    win: s.result.win,
+    partial: !!s.result.partial,
+    t: s.t,
+    debug,
+    stage: s.stage,
+    theater: c.theater,
+  })
   delete copy.deployment
   delete copy.policy
   copy.stage = 0
-  copy.theater = { village: 'river', river: 'quarry', quarry: 'village' }[c.theater] ?? 'village'
+  copy.theater =
+    { village: 'river', river: 'quarry', quarry: 'yard', yard: 'village' }[c.theater] ?? 'village'
   copy.seed = c.baseSeed + copy.history.length * 101
+  if (c.operation) settle(copy, s)
   return copy
 }

@@ -1,6 +1,7 @@
+import { friendly } from './factions.js'
 // Stable call signs. The UI edits a copy, then hands it to the fixed-tick simulation.
 export const teams = [
-  { key: 'a', name: '主攻', color: '#78d5ff' },
+  { key: 'a', name: '主攻', color: friendly },
   { key: 'b', name: '侧翼', color: '#8bdfaf' },
   { key: 'c', name: '火力', color: '#e2acff' },
   { key: 'd', name: '保障', color: '#f5ce73' },

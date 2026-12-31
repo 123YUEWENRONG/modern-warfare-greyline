@@ -23,7 +23,13 @@ export function apron(p, R) {
     rect(35 * s, 0, 51, 141, '#706e65')
     for (let z = -74; z < 75; z += 4.6)
       for (let x = 9.5; x < 61; x += 5.6) {
-        rect((x + 2.8) * s, z, 5.53, 4.53, ['#807d7470', '#a3a59f60', '#a2a1944a', '#655f5b59'][floor(R(0, 4))])
+        rect(
+          (x + 2.8) * s,
+          z,
+          5.53,
+          4.53,
+          ['#807d7470', '#a3a59f60', '#a2a1944a', '#655f5b59'][floor(R(0, 4))],
+        )
         line(s * x, z - 2.3, s * (x + 5.6), z - 2.3, 0.052, '#24271f6f')
         line(s * x, z - 2.3, s * x, z + 2.3, 0.065, '#2f333371')
         for (let j = 0; j < 4; j++)
@@ -320,7 +326,7 @@ export function buildChannel(root, texture, low) {
         `
    vec2 river = (vMapUv-0.5)*vec2(19.,210.);
    float edge = 9.5-abs(river.x);
-   float sill = min(abs(river.y)-6.5,abs(abs(river.y)-27.)-5.);
+   float sill = min(min(abs(river.y)-6.5,abs(abs(river.y)-27.)-5.),abs(abs(river.y)-65.)-4.5);
    vec2 ripple = river * vec2(.109,.306);
    vec2 flow = vec2(.037,-.127)*channelTime;
    float a = texture2D(map,ripple+flow).r;
@@ -351,7 +357,8 @@ function bridge(g, b, paint, low) {
   if (centre)
     for (let s of [-1, 1]) {
       line(s * 6.6, z + 2.17 * s, s * 4.4, z + 2.17 * s, 0.27, '#f4ebccc2')
-      for (let t of [-1, 1]) line(s * 5.04, z + 2.17 * s + 0.43 * t, s * 4.35, z + 2.17 * s, 0.27, '#f4ebccc2')
+      for (let t of [-1, 1])
+        line(s * 5.04, z + 2.17 * s + 0.43 * t, s * 4.35, z + 2.17 * s, 0.27, '#f4ebccc2')
     }
   for (const side of [-1, 1]) {
     const Z = z + side * (d / 2 - 0.1)
@@ -437,7 +444,7 @@ export function wharf(g, map, p, low) {
       c.font = '900 2.95px monospace'
       c.textAlign = 'center'
       c.fillStyle = '#f4dfad9e'
-      c.fillText(b.z === 0 ? 'A' : b.z < 0 ? 'B' : 'C', 0, 0.29)
+      c.fillText(b.z === 0 ? 'C' : Math.abs(b.z) < 50 ? '//' : b.z < 0 ? 'A' : 'B', 0, 0.29)
       c.restore()
       line(x - 1.55, z + 0.22, x - 1.55, z - 1.82, 0.14, '#eacb828a')
       line(x + 1.55, z + 0.22, x + 1.55, z - 1.82, 0.14, '#eacb828a')
@@ -446,7 +453,7 @@ export function wharf(g, map, p, low) {
   for (const s of [-1, 1]) {
     barge(g, s, low)
     g.box(s * 9.94, -1.66, 0, 0.88, 1.62, 210, 0x655e53)
-    for (let z = -74; z <= 74; z += 2.7) {
+    for (let z = -95; z <= 95; z += 2.7) {
       if (map.bridges.some((b) => abs(b.z - z) < b.d * 0.5 + 1.1)) continue
       g.box(s * 9.54, -1.21, z, 0.51, 1.35, 2.59, 0x696967)
       g.box(s * 9.54, 0.14, z, 0.51, 0.03, 2.35, yellow)
@@ -466,10 +473,10 @@ export function wharf(g, map, p, low) {
     for (let i of [49.3, 53.8]) {
       for (let k of [-1, 1]) {
         const X = s * i + k * 0.76
-        g.box(X, 0.002, 0, 0.105, 0.046, 152, 0x79746b)
+        g.box(X, 0.002, 0, 0.105, 0.046, 230, 0x79746b)
       }
     }
-    for (const z of [-62, 64]) {
+    for (const z of [-97, 97]) {
       // Low freight wagons parked on tracks beyond the playable perimeter.
       for (const k of [0, 1]) {
         const X = s * 49.3,

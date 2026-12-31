@@ -1,3 +1,4 @@
+import { width as mapWidth, depth as mapDepth } from './frontier.js'
 // All views read snapshots of recorded decisions. Opening a panel never advances
 // the simulation or gives units or the player access to unconfirmed reports.
 import { $, btn, ib, icon, clock, pct, names, meter, setHTML } from './ui.js'
@@ -110,7 +111,10 @@ export function actionTicker(s, logs, layer) {
   for (let i = events.length - 1; i >= 0 && remaining; i--) {
     const e = events[i]
     if (s.t - e.t > 8) break
-    if (e.side !== 0 || (!['interrupt', 'fail', 'degrade', 'counter'].includes(e.kind) && layer !== 'actions'))
+    if (
+      e.side !== 0 ||
+      (!['interrupt', 'fail', 'degrade', 'counter'].includes(e.kind) && layer !== 'actions')
+    )
       continue
     out.push({
       t: e.t,
@@ -169,7 +173,7 @@ export function updateReportActivity(r) {
       c = cv.getContext('2d')
     c.save()
     c.scale(cv.width / 550, cv.height / 340)
-    c.translate((0.5 + e.x / 164) * 550, (0.5 + e.z / 110) * 340)
+    c.translate((0.5 + e.x / mapWidth) * 550, (0.5 + e.z / mapDepth) * 340)
     c.beginPath()
     c.arc(0, 0, 12, 0, Math.PI * 2)
     c.strokeStyle = '#faf0ce'
@@ -248,6 +252,7 @@ export function memberRoster(s, uid, known = []) {
     const report = contact ? ' · 观察' + human(names[contact.role] || '目标') : ''
     const condition = m.suppression > 0.54 || m.fatigue > 0.8 || m.hp <= 38
     const status = down ? (c?.dead ? '阵亡' : '失能') : poses[m.posture] || '警戒'
+    const peer = m.partnerId && u.members.find((v) => v.id === m.partnerId && v.hp)
     const text = down
       ? c?.dead || c?.evacuated
         ? ''
@@ -256,10 +261,11 @@ export function memberRoster(s, uid, known = []) {
           : c?.compress
             ? '已加压包扎'
             : '需要止血'
-      : human(m.reason) + report
+      : human(m.reason) + report + (peer ? ' · 搭档 ' + human(peer.name) : '')
     const hasLog = s.events?.some((e) => e.side === 0 && e.uid === u.id && e.memberId === m.id)
     return `<article class="ax-person ${down ? 'ax-out' : condition ? 'ax-risk' : ''}">
    <div><strong>${human(m.name)}</strong><b>${human(role)}</b>${hasLog ? button('history/' + m.id, '记录' + icon('chevron', 12), 'ax-history', 'aria-label="' + human(m.name) + ' 个人记录"') : '<small>' + status + '</small>'}</div>
+   ${m.serial ? '<small>服役编号 ' + String(m.serial).padStart(3, '0') + '　出战 ' + (m.tours + 1) + ' 场　训练 ' + pct(m.training) + '</small>' : ''}
    ${text ? '<p>' + text + '</p>' : ''}
    ${
      down
@@ -426,7 +432,9 @@ export function openInspector(app, uid = 0) {
         button(
           'cat/' + key,
           label +
-            (key === 'stop' ? '<sup>' + filter.filter((a) => kinds.includes(a.e.kind)).length + '</sup>' : ''),
+            (key === 'stop'
+              ? '<sup>' + filter.filter((a) => kinds.includes(a.e.kind)).length + '</sup>'
+              : ''),
           cat === key ? 'ax-on' : '',
         ),
       )

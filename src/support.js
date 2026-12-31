@@ -1,7 +1,9 @@
+import { current, nextLeg, objectFor, endOrder } from './command.js'
 import { serviceBase } from './nodes.js'
 import { mirror, cancel, event } from './atoms.js'
 import { leave } from './traces.js'
 import { kit } from './field.js'
+import { knownWound, reportWound, patientChain, releasePatient, retrieve, shieldedLeg } from './rescue.js'
 // The responding team holds the job. Another team can take over after a loss.
 // Distances use world metres, the clock uses simulation seconds.
 export const SUPPORT = {
@@ -36,7 +38,8 @@ function prop(key, seed = 0) {
   for (let c of String(key)) n = (Math.imul(n, 16777619) ^ c.charCodeAt(0)) >>> 0
   return (Math.imul(n ^ (n >>> 16), 2246822519) >>> 0) / 4294967296
 }
-const team = (s, u) => s.units.filter((v) => v.side === u.side && v.n > 0 && !v.disabled && !v.wreck)
+const team = (s, u) =>
+  s.units.filter((v) => v.side === u.side && v.n > 0 && !v.disabled && !v.wreck && !v.transit)
 const field = (s, u) => s.bases[u.side]
 const rsrc = (s, u) => s.resources[u.side]
 const orders = (s, u) => s.orders[u.side]
@@ -80,6 +83,7 @@ function release(s, u, retry = 0) {
   const target = getTask(s, u)
   if (target) {
     if (target.responding === u.id) {
+      if (u.service.kind === 'wound') releasePatient(s, u, target)
       target.responding = null
       if (equipment(u.service.kind)) target.servicing = false
     }
@@ -103,6 +107,10 @@ function release(s, u, retry = 0) {
 }
 // An unladen team can interrupt a job to defend itself. Preserve the
 // casualty / salvage object and release its reservation for other teams.
+export function releaseApproach(s, u) {
+  pause(s, u, '小队改令', '撤销接近任务，释放原对象')
+  release(s, u)
+}
 export function suspendForContact(s, u) {
   if (!u.service || evac(u)) return
   pause(s, u, '近敌逼近', '解除占用 · 先自卫，再重新派工')
@@ -139,6 +147,7 @@ export function updateSupport(s, dt) {
       c.bleed = 135 - 67 * c.severity
       c.shock = c.severity > 0.6
     }
+    reportWound(s, c)
     if (c.stable) continue
     c.bleed -= dt * (c.compress ? 0.22 : 1)
     if (c.bleed <= 0) {
@@ -149,6 +158,22 @@ export function updateSupport(s, dt) {
       stats.wounded = Math.max(0, stats.wounded - 1)
       const source = s.units.find((v) => v.id === c.source && v.side === c.side)
       leave(s, source || c, 'body', c)
+      const responder = s.units.find((v) => v.id === c.responding && v.side === c.side)
+      event(
+        s,
+        responder || source || c,
+        'fail',
+        '后送失血超时',
+        c.compress
+          ? '临时包扎未能维持到交接'
+          : responder
+            ? '接应中未能及时止血'
+            : c.call
+              ? '报点后无人及时接手'
+              : '伤员尚未上报',
+        '伤员死亡 · 解除后送任务',
+        patientChain(c),
+      )
       s.log(c.side, '后送超时 · 伤员失血，未能救回', 1)
     }
   }
@@ -160,12 +185,12 @@ function contacts(s, u, p) {
     const local = s.units[id - 1]
     if (!local || local.disabled || local.side === u.side || !local.n) continue
     const d = dist(p, local)
-    if (d < range && d < 23 && s.nav.los(p, local)) {
+    if (d < range && d < 23 && s.nav.los(p, local) && (u === p || s.nav.los(u, local))) {
       threat = local
       range = d
     }
   }
-  if (u.link >= 0.32)
+  if (u.link >= 0.32 && !s.staff[u.side].quiet && !u.manual)
     for (const e of s.intel[u.side]) {
       if (e.disabled || e.confidence < 0.4 || s.t - e.time > 7) continue
       const d = dist(p, e)
@@ -194,15 +219,33 @@ function pickJob(s, u) {
     base = field(s, u),
     allies = team(s, u),
     stock = rsrc(s, u)
-  const aid = o.priority === 'medical' || s.doctrine[u.side] === 'preserve'
+  const directive = current(s, u)
+  const tasked = directive && objectFor(s, directive)
+  const aid = directive?.kind === 'evacuate' || o.priority === 'medical' || s.doctrine[u.side] === 'preserve'
   const sector = s.groupFor?.(u) || s.sectors?.[u.side]?.support || o
-  const salvage = o.priority === 'loot' || sector.mission === 'recover' || sector.mission === 'capture'
-  const repairOrder = sector.mission === 'repair'
+  const salvage =
+    directive?.kind === 'loot' ||
+    o.priority === 'loot' ||
+    sector.mission === 'recover' ||
+    sector.mission === 'capture'
+  const repairOrder = directive?.kind === 'repair' || sector.mission === 'repair'
   const technical = repairOrder || ['recover', 'capture'].includes(sector.mission)
   const tend = medic(u) || u.role === 'engineer' || foot(u)
   let best = null
-  function offer(kind, obj, score) {
-    if (!best || best.score < score) best = { kind, obj, score }
+  function offer(kind, obj, score, firstAid = false) {
+    if (obj.avoidSide === u.side || (directive && obj !== tasked)) return
+    if (
+      !directive &&
+      allies.some(
+        (v) =>
+          v !== u &&
+          v.directive?.active &&
+          ['evacuate', 'repair', 'tow', 'loot'].includes(v.directive.kind) &&
+          objectFor(s, v.directive) === obj,
+      )
+    )
+      return
+    if (!best || best.score < score) best = { kind, obj, score, firstAid }
   }
   if (tend) {
     const hasMedic = allies.some((m) => medic(m))
@@ -210,32 +253,58 @@ function pickJob(s, u) {
       if (c.evacuated || c.carrierId != null) continue
       const d = dist(c, u)
       if (c.side === u.side && !c.dead) {
-        if (blocked(s, u, c, 'wound') || (d > 14 && u.link < 0.25)) continue
+        if (blocked(s, u, c, 'wound') || !knownWound(s, u, c)) continue
+        const relief = c.relieved?.until > s.t && c.relieved.by !== u.id && d < 9 && s.nav.los(u, c)
+        const aidHere = aid || relief
+        // If no medic is close enough, spare a nearby section for a brief
+        // dressing. Return to its orders instead of pulling it off the line.
+        const firstAid =
+          !aidHere &&
+          hasMedic &&
+          foot(u) &&
+          c.source !== u.id &&
+          d <= 5 &&
+          !c.stable &&
+          !c.compress &&
+          c.bleed <= (c.shock ? 53 : 31) &&
+          u.suppression < 0.3 &&
+          u.morale > 0.42 &&
+          u.fatigue < 0.73 &&
+          s.nav.clear(u, c, 0.22) &&
+          s.nav.los(u, c) &&
+          !allies.some(
+            (a) => a.id === c.source && a.members?.some((m) => m.mode === 'aid' && m.aidId === c.id),
+          )
         if (!medic(u)) {
-          const canUnload = aid && u.cargo > 0 && u.load - u.cargo * 0.026 <= 0.71
+          const canUnload = aidHere && u.cargo > 0 && u.load - u.cargo * 0.026 <= 0.71
           if (
-            (!aid && hasMedic) ||
-            d > (aid ? 9 : 5) ||
+            (!aidHere && hasMedic && !firstAid) ||
+            (c !== tasked && d > (aidHere ? 9 : 5)) ||
             (u.load > 0.71 && !canUnload) ||
             u.n < 2 ||
             u.role === 'scout'
           )
             continue
           if (contacts(s, u, c).range < 15) continue
-          if (allies.some((a) => medic(a) && !a.service && dist(a, c) < d + 6)) continue
+          if (c !== tasked && allies.some((a) => medic(a) && !a.service && dist(a, c) < d + 6)) continue
         }
-        const urgency = c.stable ? 4 : Math.max(12, 52 - (c.bleed ?? 90) * 0.38)
-        offer('wound', c, (medic(u) ? 120 : aid ? 94 : 58) + urgency - d * 0.95)
+        const left = (c.bleed ?? 90) / (c.compress ? 0.22 : 1)
+        const urgency = c.stable ? 4 : Math.max(12, 52 - left * 0.38)
+        const exposed = contacts(s, u, c).range < 10 && !guarded(s, u)
+        const risk = exposed ? (stock.smoke ? 9 : 18) : 0
+        const priority = (medic(u) ? 120 : aidHere ? 94 : 58) + (relief ? 26 : 0)
+        offer('wound', c, priority + urgency - d * 0.95 - risk, firstAid)
       } else if (
         c.dead &&
         !c.looted &&
         o.salvage &&
         !medic(u) &&
         (!c.flagged || u.role === 'engineer' || !c.hazard) &&
-        d < (c.flagged && u.role === 'engineer' && u.link > 0.36 ? 22 : salvage ? 7 : 3.1) &&
+        d <
+          (tasked === c ? 35 : c.flagged && u.role === 'engineer' && u.link > 0.36 ? 22 : salvage ? 7 : 3.1) &&
         u.load < 0.75 &&
         u.suppression < 0.22 &&
-        ((c.flagged && c.hazard) || u.ammo < u.maxAmmo) &&
+        (tasked === c || (c.flagged && c.hazard) || u.ammo < u.maxAmmo) &&
         (c.flagged || salvage || u.ammo <= u.maxAmmo * 0.36) &&
         !blocked(s, u, c, 'loot') &&
         (s.nav.los(u, c) || (c.flagged && u.link > 0.36)) &&
@@ -287,7 +356,7 @@ function pickJob(s, u) {
         if (!towReady) continue
       } else if (towReady && allies.some((a) => a.role === 'tow' && a !== v)) continue
       const unavailable = costs(s, u, v)
-      if (unavailable) {
+      if (unavailable && !(directive?.kind === 'loot' && directive.disposal !== 'take')) {
         note(s, u, 'short', unavailable + ' · 已标记待修点', 0, 45)
         continue
       }
@@ -324,12 +393,14 @@ function assign(s, u) {
   const label = {
     relay: '中继',
     winch: '解困',
-    wound: '后送',
+    wound: plan.firstAid ? '邻组急救' : '后送',
     vehicle: u.role === 'tow' ? '拖救' : u.side === obj.side ? '工程' : '缴获',
     loot: '缴获',
   }[kind]
   const chain =
-    (call?.id === obj.id && call.until > s.t ? call.chain : null) || label + ' · ' + u.id + '/' + obj.id
+    kind === 'wound'
+      ? patientChain(obj)
+      : (call?.id === obj.id && call.until > s.t ? call.chain : null) || label + ' · ' + u.id + '/' + obj.id
   if (dist(u, obj) > 10 && !s.bandwidth(u.side)) {
     if (!(u.pendingLog > s.t)) {
       event(s, u, 'reject', label + '请求', '带宽占满', '下个窗口重试', chain)
@@ -342,7 +413,23 @@ function assign(s, u) {
   u.assistId = obj.id
   obj.responding = u.id
   report(s, u, 'team', label + '受理', obj.name || '现场 #' + obj.id, '接近作业点')
-  if (kind === 'wound' && u.load > 0.64 && u.cargo > 0) {
+  if (kind === 'wound') {
+    u.service.firstAid = plan.firstAid
+    obj.enRoute = dist(u, obj) > 3
+    if (obj.relieved && obj.relieved.by !== u.id) {
+      report(
+        s,
+        u,
+        'team',
+        '接替后送',
+        obj.relieved.name + ' 中断交接',
+        obj.stable ? '沿用既有包扎' : '优先止血',
+      )
+      note(s, u, 'relief', '接替' + obj.relieved.name + '后送伤员')
+    }
+    obj.relieved = null
+  }
+  if (kind === 'wound' && !plan.firstAid && u.load > 0.64 && u.cargo > 0) {
     const dropped = Math.min(u.cargo, u.ammo)
     u.ammo -= dropped
     u.cargo -= dropped
@@ -400,7 +487,7 @@ function timed(s, u, dt, job, text, reason, seconds) {
     0.36,
     1.15,
   )
-  j.elapsed += dt * rate
+  j.elapsed += dt * rate * (u.manual ? 1.33 : 1)
   j.moved = s.t
   action(u, job, text, reason, j.elapsed / seconds)
   const id =
@@ -516,16 +603,34 @@ function rescue(s, u, c, dt) {
   }
   const supplies = rsrc(s, u)
   if (!u.carry) {
+    if (j.firstAid && (c.stable || c.compress)) {
+      report(
+        s,
+        u,
+        'success',
+        '邻组急救',
+        c.stable ? '出血已控制' : '已减缓失血',
+        '伤员留在原位待接，救援组归队',
+      )
+      release(s, u)
+      u.state = '恢复原任务'
+      u.reason = '现场已处理 · 等待后送'
+      return true
+    }
+    c.enRoute = !j.line && dist(u, c) > 3
+    const { range, threat } = contacts(s, u, c)
+    if (retrieve(s, u, c, dt, range < 16 ? threat : null, go)) return true
     if (!safety(s, u, c, dt)) return true
-    if (dist(u, c) > 1.65) {
-      const risk = u.suppression > 0.21 || contacts(s, u, c).range < 16
+    if (dist(u, c) > 1.65 || !s.nav.clear(u, c, 0.08)) {
+      const risk = u.suppression > 0.21 || range < 16
+      const target = shieldedLeg(s, u, c, contacts)
       action(
         u,
         'treat',
-        risk ? '低姿接近' : '接应伤员',
+        j.bypass ? '接应绕行' : risk ? '低姿接近' : '接应伤员',
         c.stable ? '已止血 · 接替后送' : '检伤窗口 ' + Math.ceil(c.bleed || 0) + ' 秒',
       )
-      go(s, u, c, risk ? 1.65 : 2.85, dt)
+      go(s, u, target, risk ? 1.65 : 2.85, dt)
       return true
     }
     u.yaw = Math.atan2(c.x - u.x, c.z - u.z)
@@ -555,17 +660,32 @@ function rescue(s, u, c, dt) {
           c.stable = true
         } else {
           c.compress = true
-          report(s, u, 'degrade', '临时包扎', '医疗耗尽', '减缓失血，继续后送')
+          report(
+            s,
+            u,
+            'degrade',
+            '临时包扎',
+            '医疗耗尽',
+            j.firstAid ? '减缓失血，等待接应' : '减缓失血，继续后送',
+          )
         }
       }
       return true
     }
     if (!j.mode) j.mode = transport(s, u, c, j)
-    if (j.mode === 'stretcher' && u.n < 2) j.mode = 'rope'
+    if (j.mode === 'stretcher' && u.n < 2) {
+      if (u.action?.passive) cancel(s, u, '担架人手不足')
+      report(s, u, 'degrade', '准备双人担架', '搭档失能', '重新固定绳索')
+      j.phase = null
+      j.mode = 'rope'
+    }
     const m = SUPPORT.transport[j.mode]
     if (!timed(s, u, dt, 'load', '蹲姿固定', m.label + ' · 双手占用', m.lift)) return true
     u.carry = j.mode
+    j.bypass = null
+    j.lookAgain = 0
     c.carrierId = u.id
+    c.call = null
     burden(u, m.load / 100)
     note(s, u, 'lift', m.label + ' · 转向后送点', 0, 6)
     j.leg = point(u)
@@ -608,8 +728,14 @@ function rescue(s, u, c, dt) {
     doing(s, u, u.carry, fraction, u.reason)
     return true
   }
-  if (dist(u, base) < 5.6) {
+  const waypoint = nextLeg(s, u, 'evacuate')
+  if (!waypoint && dist(u, base) < 5.6) {
     if (!timed(s, u, dt, 'recover', '转交救护站', '卸载与复检', 1.8)) return true
+    if (base.code === 'C') {
+      const staff = s.staff[u.side]
+      staff.patients++
+      staff.beds.push(s.t + 18)
+    }
     c.evacuated = true
     c.stable = true
     s.stats[u.side].evacuated++
@@ -655,15 +781,20 @@ function rescue(s, u, c, dt) {
     )
   }
   u.fatigue = clamp(u.fatigue + method.drain * dt)
+  const target = shieldedLeg(s, u, j.stop || waypoint || base, contacts)
   action(
     u,
     'carry',
     method.label,
-    j.stop ? '先入掩体复检' : '距救护站 ' + Math.round(dist(u, base)) + ' 米 · 禁止射击',
+    j.bypass
+      ? '后送绕行 · 前路暴露'
+      : j.stop
+        ? '先入掩体复检'
+        : '距救护站 ' + Math.round(dist(u, base)) + ' 米 · 禁止射击',
     1 - dist(u, base) / Math.max(1, dist(j.leg, base)),
   )
   doing(s, u, u.carry, u.work, u.reason)
-  go(s, u, j.stop || base, method.speed * (u.suppression > 0.62 && !guarded(s, u) ? 0.72 : 1), dt)
+  go(s, u, target, method.speed * (u.suppression > 0.62 && !guarded(s, u) ? 0.72 : 1), dt)
   c.x = u.x
   c.z = u.z
   return true
@@ -725,6 +856,14 @@ function loot(s, u, c, dt) {
     }
     return true
   }
+  const disposal = current(s, u)?.disposal
+  if (disposal === 'inspect' || (disposal === 'clear' && !c.hazard)) {
+    c.flagged = true
+    c.avoidSide = u.side
+    release(s, u)
+    endOrder(s, u, c.hazard ? '已发现危险，保留现场' : '检查完毕，原地封存')
+    return true
+  }
   if (c.hazard) {
     if (u.role !== 'engineer') {
       c.flagged = true
@@ -739,6 +878,7 @@ function loot(s, u, c, dt) {
     const n = Math.max(0, Math.min(found, u.maxAmmo - u.ammo))
     if (n) {
       c.looted = true
+      if (current(s, u)?.kind === 'loot') u.directive.finished = '缴获弹药已携带'
       u.ammo += n
       u.cargo += n
       u.load = clamp(u.load + n * 0.026)
@@ -821,7 +961,7 @@ function recover(s, u, v, dt) {
     stock.fuel -= 2
     s.log(u.side, u.name + ' · 牵引返场，消耗 2 燃料')
   }
-  if (dist(u, j.depot) > 2.8) {
+  if (nextLeg(s, u, 'tow', 2.5) || dist(u, j.depot) > 2.8) {
     // A bogged convoy remains physically coupled. The engineer has to reach
     // the truck, not its trailer. If the request fails the hull is left for
     // on-site recovery, and the hitch cannot deadlock the transport queue.
@@ -851,7 +991,7 @@ function recover(s, u, v, dt) {
     }
     action(u, 'tow', '拖曳回收', '返回后方修理点 · 低速转弯', 1 - dist(u, j.depot) / Math.max(j.initial, 1))
     doing(s, u, 'tow', u.work, u.reason)
-    go(s, u, j.depot, f.towSpeed, dt)
+    go(s, u, nextLeg(s, u, 'tow', 2.5) || j.depot, f.towSpeed, dt)
     if (u.service) drawbar(s, u, v)
     return true
   }
@@ -918,8 +1058,20 @@ function repair(s, u, v, dt) {
       }
       return true
     }
+    if (current(s, u)?.disposal === 'inspect') {
+      v.avoidSide = u.side
+      release(s, u)
+      endOrder(s, u, v.hazard ? '发现诱饵，原地封存' : '检查完成，等待处置')
+      return true
+    }
     if (v.hazard) {
       disarm(s, u, v, dt)
+      return true
+    }
+    if (current(s, u)?.disposal === 'clear') {
+      v.avoidSide = u.side
+      release(s, u)
+      endOrder(s, u, '现场已安全，停止接车')
       return true
     }
     if (foreign && !j.isolated) {
@@ -942,9 +1094,11 @@ function repair(s, u, v, dt) {
       return true
     }
     v.checked = u.side
-    v.recover = v.disabled && dist(field(s, u), v) > 8 && (foreign || v.hp < 18)
+    v.recover =
+      v.disabled && dist(field(s, u), v) > 8 && (foreign || v.hp < 18 || current(s, u)?.disposal === 'tow')
     if (v.recover && stock.fuel >= 4 && team(s, u).some((a) => a.role === 'tow' && a !== v)) {
       s.log(u.side, u.name + ' · 排险完成，移交拖救组', 1)
+      if (current(s, u)?.kind === 'loot') u.directive.finished = '排险完成，移交拖救组'
       report(s, u, 'team', '移交拖救组', '排险完成', '等待挂接')
       release(s, u)
       return true
@@ -1039,6 +1193,7 @@ function repair(s, u, v, dt) {
   }
   if (foreign) s.reintegrate?.(v)
   if (hostile) s.stats[u.side].captured++
+  if (current(s, u)) u.directive.finished = '车辆已交付'
   report(s, u, 'success', hostile ? '缴获车辆编入' : '车辆恢复机动', v.name, '已交付')
   s.stats[u.side].repaired++
   const fixed = foreign ? (j.inShop ? 70 : 56) : Math.max(v.hp + 22, 100 * f.patch)
@@ -1130,6 +1285,7 @@ function restore(s, u, v, dt) {
     s.log(u.side, u.name + ' · 中继抢修完成，等待重新架设', 1)
     report(s, u, 'success', '恢复指挥节点', '消耗备件 ' + cost, '等待重新架设')
     u.relayRequest = null
+    if (current(s, u)?.kind === 'repair') u.directive.finished = '中继抢修完成，等待架设'
   } else {
     v.bogged = false
     v.service.winched = true

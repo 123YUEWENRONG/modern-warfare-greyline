@@ -1,3 +1,4 @@
+import { halfX as edgeX, halfZ as edgeZ } from './frontier.js'
 import { buildWorks } from './worksView.js'
 import * as T from 'three'
 import { signature, sightRange } from './field.js'
@@ -113,7 +114,7 @@ export class World {
     sun.position.set(-63, 97.5, -42)
     sun.castShadow = true
     sun.shadow.mapSize.setScalar(opt.quality === 2 ? 4096 : 2048)
-    Object.assign(sun.shadow.camera, { left: -98, right: 98, top: 88, bottom: -88, near: 1, far: 245 })
+    Object.assign(sun.shadow.camera, { left: -151, right: 151, top: 138, bottom: -138, near: 0.1, far: 341 })
     sun.shadow.bias = -0.0002
     sun.shadow.normalBias = 0.035
     sun.shadow.radius = 2
@@ -124,8 +125,8 @@ export class World {
       const stride = snow ? 3 : 6
       const positions = new Float32Array(stride * [710, 1280, 1870][opt.quality])
       for (let i = 0; i < positions.length; i += stride) {
-        const x = rand() * 184 - 92,
-          z = rand() * 132 - 66,
+        const x = rand() * 278 - 139,
+          z = rand() * 192 - 96,
           y = rand() * 14
         positions.set([x, y, z], i)
         if (rain) positions.set([x - weather.windX * 0.4, y + 0.56, z - weather.windZ * 0.4], i + 3)
@@ -178,10 +179,12 @@ export class World {
     const s = this.s
     this.lastVis = s.tick
     this.near = s.units.filter((u) => u.side === 0 && live(u))
-    this.eyes = this.near.map((u) => ({
-      u,
-      range: sightRange(s, u),
-    }))
+    this.eyes = this.near
+      .filter((u) => !u.transit)
+      .map((u) => ({
+        u,
+        range: sightRange(s, u),
+      }))
     const confirmed = s.intel[0].filter((i) => s.t - i.time <= 0.51 && i.confidence > 0.06)
     this.visibility.clear()
     for (const u of [...s.units, ...s.casualties]) {
@@ -278,7 +281,8 @@ export class World {
     // Two separable 3-tap filters keep GPU sampling to one texture
     // lookup. Zero borders are deliberately left untouched.
     for (let pass = 0; pass < 2; pass++) {
-      for (let i = 2; i < field.length - 2; i++) tmp[i] = (field[i - 1] + 2 * field[i] + field[i + 1] + 2) >> 2
+      for (let i = 2; i < field.length - 2; i++)
+        tmp[i] = (field[i - 1] + 2 * field[i] + field[i + 1] + 2) >> 2
       for (let i = 2 * maskW; i < field.length - 2 * maskW; i++)
         field[i] = (tmp[i - maskW] + 2 * tmp[i] + tmp[i + maskW] + 2) >> 2
     }
@@ -307,8 +311,8 @@ export class World {
       a = this.angle,
       p = this.pitch,
       f = this.focus
-    f.x = clamp(f.x, -82, 82)
-    f.z = clamp(f.z, -55, 55)
+    f.x = clamp(f.x, -edgeX, edgeX)
+    f.z = clamp(f.z, -edgeZ, edgeZ)
     c.position.set(
       f.x + Math.sin(a) * Math.cos(p) * 330,
       Math.sin(p) * 330,
@@ -356,7 +360,7 @@ export class World {
     this.opening = false
     this.moveTo = null
     let before = this.point(x, y)
-    this.zoom = clamp(this.zoom * d, 10, this.w < this.h ? 340 : 198)
+    this.zoom = clamp(this.zoom * d, 10, this.w < this.h ? 520 : 340)
     this.updateCamera()
     let after = this.point(x, y)
     this.focus.x += before.x - after.x
@@ -471,7 +475,7 @@ export class World {
       }
       const o = new T.Mesh(
         this.beamGeo,
-        new T.MeshBasicMaterial({ color: k === 'fpv' ? 0x131615 : side === 0 ? 0xffec9c : 0xff9364 }),
+        new T.MeshBasicMaterial({ color: k === 'fpv' ? 0x131615 : side === 0 ? 0xff8176 : 0x87ccff }),
       )
       o.position.copy(a)
       o.lookAt(b)
@@ -546,9 +550,9 @@ export class World {
         const gust = snow ? Math.sin(i * 0.735 + s.t * 1.5) * 0.34 : 0
         const x = a[i] + anim * (weather.windX * (snow ? 2 : 7) + gust)
         const z = a[i + 2] + anim * (weather.windZ * (snow ? 2 : 7) + gust * 0.42)
-        a[i] = ((x + 276) % 184) - 92
+        a[i] = ((x + 417) % 278) - 139
         a[i + 1] = (a[i + 1] + 56 - anim * (snow ? 1.42 + 0.05 * (i % 13) : 11)) % 14
-        a[i + 2] = ((z + 198) % 132) - 66
+        a[i + 2] = ((z + 288) % 192) - 96
         if (!snow) {
           a[i + 3] = a[i] - weather.windX * 0.4
           a[i + 4] = a[i + 1] + 0.56
@@ -559,12 +563,17 @@ export class World {
     }
     if (this.lastVis !== s.tick) this.refreshContacts()
     if (this.fogPlane.visible !== (this.fog && this.shade) || s.t - this.lastMask >= 0.39) this.refreshMask()
+    const focusSpot = this.terrain.lens.value
+    if (this.followPerson) {
+      const p = this.followPerson
+      focusSpot.set(p.x, 0.88, p.z).applyMatrix4(this.camera.matrixWorldInverse).negate()
+    } else focusSpot.z = -1
     this.terrain.sync(s.craters, s.t)
     this.models.sync(
       s,
       anim,
       (u) => {
-        if (!this.visible(u)) return false
+        if (u.transit || !this.visible(u)) return false
         const p = this.project(u, 1)
         const margin = 6 * this.ppm
         return p.x >= -margin && p.y >= -margin && p.x <= this.w + margin && p.y <= this.h + margin

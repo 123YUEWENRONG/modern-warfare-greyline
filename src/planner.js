@@ -30,6 +30,7 @@ export function pendingPlan(s) {
   let policy = s.network[0].policy
   for (const { side, patch } of s.queue) {
     if (side) continue
+    if (patch.policy && s.mode === 'field') continue
     if (patch.policy) {
       const next = { ...policy, ...patch.policy, modes: { ...policy.modes, ...patch.policy.modes } }
       retargetGroups(s, 0, data.groups, policy, next)
@@ -319,20 +320,20 @@ export class Planner {
       edit.innerHTML = `<p>在地图上框选，选择上方编组，再点「编入」。也可逐队调整。</p>${units
         .map((u) => {
           const i = this.data.groups.findIndex((v) => v.ids.includes(u.id))
-          return `<label class="unitassign ${this.selection.has(u.id) ? 'picked' : ''}"><span><b>${u.name}</b> ${u.tradeName || names[u.role]}${onFoot(u) ? ' · ' + u.n + '人' : ''}</span><select aria-label="${u.name}所属编组" data-unit="${u.id}" style="color:${teams[i]?.color || 'white'}">${teams.map((t, k) => `<option value="${k}" ${k === i ? 'selected' : ''}>${t.name}组</option>`).join('')}</select></label>`
+          return `<label class="unitassign ${this.selection.has(u.id) ? 'picked' : ''}"><span><b>${u.name}</b> ${u.variant === 'tank' ? '主战坦克' : u.tradeName || names[u.role]}${onFoot(u) ? ' · ' + u.n + '人' : ''}</span><select aria-label="${u.name}所属编组" data-unit="${u.id}" style="color:${teams[i]?.color || 'white'}">${teams.map((t, k) => `<option value="${k}" ${k === i ? 'selected' : ''}>${t.name}组</option>`).join('')}</select></label>`
         })
         .join('')}${bt('default', '重置全队编组及计划')}`
     } else {
       edit.innerHTML = `<div class="psection">任务目标 <small>${at?.name || xy(g.goal)}</small></div>
     <div class="pobject">${this.s.objectives.map((o, i) => bt('target/' + i, '<b>' + o.code + '</b><span>' + o.name + '<small>' + [o.label, o.status].filter(Boolean).join(' · ') + '</small></span>', at === o)).join('')}</div>
     <div class="pfields">
-    ${field('mission', '任务', g.mission, plan.mission[1])}${field('style', '战术', g.style, plan.style[1])}
+    ${field('mission', '任务', g.mission, this.s?.mode==='field'?{...plan.mission[1],take:'前进'}:plan.mission[1])}${field('style', '战术', g.style, plan.style[1])}
     ${this.deploy ? field('delay', '出发', g.delay, { 0: '立即', 15: '15 秒后', 30: '30 秒后', 60: '60 秒后' }) : ''}
-    ${g.mission === 'take' ? field('auto', '夺取后', g.auto, { true: '继续夺点', false: '留守目标' }) : ''}</div>
+    ${g.mission === 'take' && this.s?.mode!=='field' ? field('auto', '夺取后', g.auto, { true: '继续夺点', false: '留守目标' }) : ''}</div>
     <div class="psection">途经点　${g.route.length} / 8 <small id="plength"></small></div>
     <div class="pnodes">${g.route.map((p, i) => bt('remove/' + i, i + 1 + ' ' + icon('close', 12), false, 'title="移除 ' + xy(p) + '"')).join('') || '<p>直接前往目标，沿途自主避障。</p>'}</div>
     <div class="psection">${g.name}组成员 <small>${summary(active)}</small></div>
-    <div class="pcrew">${active.map((u) => '<span>' + u.name + ' · ' + (u.tradeName || names[u.role]) + (onFoot(u) ? ' ' + u.n + '人' : '') + '</span>').join('') || '<p>暂无成员，请在「调整编组」中分配。</p>'}</div>
+    <div class="pcrew">${active.map((u) => '<span>' + u.name + ' · ' + (u.variant === 'tank' ? '主战坦克' : u.tradeName || names[u.role]) + (onFoot(u) ? ' ' + u.n + '人' : '') + '</span>').join('') || '<p>暂无成员，请在「调整编组」中分配。</p>'}</div>
     <p>医疗、工程与补给车按需前出，预备队按授权投入。</p>
     ${bt('restore', icon('reset', 14) + '撤销本次全部修改')}`
     }

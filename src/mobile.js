@@ -51,7 +51,7 @@ export function mountMobile(b) {
       drawerButton('orders', '指令', 'flag', 'orders') +
       btn('staff', icon('pulse', 19) + '参谋', 'm-staff') +
       btn('planner', icon('maneuver', 19) + '推演', 'm-plan') +
-      btn('nodes', icon('pin', 19) + '节点', 'm-nodes') +
+      (b.s.mode==='field'?'':btn('nodes', icon('pin', 19) + '节点', 'm-nodes')) +
       drawerButton('map', '地图', 'layers', 'mini-panel') +
       btn('logs', icon('radio', 19) + '通信') +
       btn('fieldHelp', icon('book', 19) + '手册') +

@@ -319,6 +319,7 @@ export function plot(b) {
     }
   }
   for (const obj of goals) {
+    if(s.mode==='field'){const p=pr(obj,1.2);if(p.x>0&&p.x<W&&p.y>45&&p.y<H)label(p.x,p.y,obj.name,'#c6cfce',compact?10:12);continue}
     const col = obj.blocked ? '#e2adff' : obj.online ? '#7ee8bf' : obj.taken ? friendly : gold
     disc(obj, 9, col + 'c8', 1.4, col + '0b', [8, 5])
     disc(obj, 1.05, col, 1.7)
@@ -507,13 +508,13 @@ export function plot(b) {
     }
     if (full) {
       const t = friend
-        ? (u.tradeName || names[u.role]) +
+        ? (u.variant === 'tank' ? '主战坦克' : u.tradeName || names[u.role]) +
           ' · ' +
           u.name +
           (u.n && !['apc', 'supply', 'tow', 'hq'].includes(u.role) ? ' ' + u.n + '人' : '') +
           ' · ' +
           (tag?.name || u.state)
-        : (u.disabled ? '可回收' : (!w.fog && u.tradeName) || names[u.role]) +
+        : (u.disabled ? '可回收' : (!w.fog && u.tradeName) || (u.variant==='tank'?'主战坦克':names[u.role])) +
           (i ? ' ' + pct(i.confidence) : '')
       label(0, -23, t, color, 12)
     }

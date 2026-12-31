@@ -121,6 +121,48 @@ function slot(sim, u, s, a, i, job) {
   return clear(sim, a, a) ? a : q
 }
 
+// The simulation supplies individual positions at fixed ticks. Render the
+// previous measured interval, with the next sample available to shape its
+// tangents. A monotone cubic avoids overshooting a corner or stop, and a
+// constant-speed interval remains exactly linear, not a start/stop pulse.
+function sampleIndividual(a, goal, stamp, dt, reset) {
+  const p = { x: goal.x, z: goal.z, t: stamp }
+  if (reset || !a.samples) {
+    a.samples = [p]
+    a.sampleAge = 0
+    return p
+  }
+  const samples = a.samples
+  if (stamp !== samples.at(-1).t) {
+    if (stamp < samples.at(-1).t || stamp - samples.at(-1).t > 0.35) {
+      a.samples = [p]
+      a.sampleAge = 0
+      return p
+    }
+    samples.push(p)
+    if (samples.length > 4) samples.shift()
+    a.sampleAge = 0
+  }
+  a.sampleAge += dt
+  if (samples.length < 3) return samples[0]
+  const [before, left, right, after] = samples.length === 4 ? samples : [null, ...samples]
+  const span = right.t - left.t
+  const r = clamp(a.sampleAge / span)
+  const r2 = r * r, r3 = r2 * r
+  // Harmonic mean of neighbouring secants, with each component monotone.
+  // Opposite-signed secants request a zero slope at the turning point.
+  const tangent = (x, y) => x * y > 0 ? 2 * x * y / (x + y) : 0
+  const evaluate = (key) => {
+    const d = (right[key] - left[key]) / span
+    const prior = before ? (left[key] - before[key]) / (left.t - before.t) : d
+    const next = (after[key] - right[key]) / (after.t - right.t)
+    const l = tangent(prior, d) * span
+    const h = tangent(d, next) * span
+    return (2 * r3 - 3 * r2 + 1) * left[key] + (r3 - 2 * r2 + r) * l + (-2 * r3 + 3 * r2) * right[key] + (r3 - r2) * h
+  }
+  return { x: evaluate('x'), z: evaluate('z') }
+}
+
 // Lock a boot to its world contact until the other leg has taken the weight.
 // A step predicts the next support point from actual displacement, even while strafing.
 function footfall(a, dt, vx, vz) {
@@ -171,21 +213,28 @@ function footfall(a, dt, vx, vz) {
     const spent = b.t * b.duration + dt
     b.t = clamp(spent / b.duration)
     const r = b.t,
-      k = r * r * (3 - 2 * r)
+      k = r * r * r * (10 + r * (-15 + 6 * r))
     // Swing around the supporting leg. Finish the step into a planted
     // foot instead of chasing the target during the last part of contact.
     const ahead = min((1.52 - r) * b.duration, (0.45 - 0.18 * lateral) / max(0.01, v))
-    const arc = sin(PI * r) * (0.047 + 0.03 * a.stance) * f.sign * a.walk
+    const swingEnvelope = 16 * r * r * (1 - r) * (1 - r)
+    const arc = swingEnvelope * (0.047 + 0.03 * a.stance) * f.sign * a.walk
     if (!b.lock || r < 0.68 || a.brake > 0.42) {
       const lead = ahead * (1 - 0.68 * a.brake)
-      b.lock = { x: f.goal.x + vx * lead, z: f.goal.z + vz * lead }
+      const target = { x: f.goal.x + vx * lead, z: f.goal.z + vz * lead }
+      if (!b.lock) b.lock = target
+      else {
+        const blend = ease(a.brake > 0.42 ? 14 : 20, dt)
+        b.lock.x = mix(b.lock.x, target.x, blend)
+        b.lock.z = mix(b.lock.z, target.z, blend)
+      }
     }
     f.x = mix(b.x, b.lock.x, k) + cos(a.yaw) * arc
     f.z = mix(b.z, b.lock.z, k) - sin(a.yaw) * arc
     f.lift =
-      sin(PI * r) * (0.075 + 0.048 * a.walk + 0.089 * a.run - 0.03 * a.stance) * (1 + 0.19 * cos(PI * r)) *
+      swingEnvelope * (0.075 + 0.048 * a.walk + 0.089 * a.run - 0.03 * a.stance) * (1 + 0.19 * cos(PI * r)) *
       (1 - 0.31 * lateral - 0.16 * a.reverse) * (1 - (f.sign === a.soreSide ? 0.24 * a.limp : 0))
-    f.pitch = sin(2 * PI * r) * (0.32 + 0.29 * a.run) * a.walk * (1 - 0.68 * lateral - 1.65 * a.reverse)
+    f.pitch = sin(2 * PI * r) * sin(PI * r) * (0.32 + 0.29 * a.run) * a.walk * (1 - 0.68 * lateral - 1.65 * a.reverse)
     f.yaw = b.yaw + angle(b.yaw, a.yaw) * k
     a.phase = (r + (f.sign > 0 ? 1 : 0)) * 0.5
     if (r >= 1) {
@@ -474,7 +523,8 @@ function animate(a, u, s, sim, dt, i, opponent, person, visible) {
   }
   // A smoothed pose can lag behind an actual soldier around corners.
   // Return to its valid position rather than interpolating through a wall.
-  if (isNew || dist(a, goal) > 6.5 || !clear(sim, a, a) || (person && !clear(sim, a, goal))) {
+  const resetPosition = isNew || dist(a, goal) > 6.5 || !clear(sim, a, a) || (person && !clear(sim, a, goal))
+  if (resetPosition) {
     a.x = goal.x
     a.z = goal.z
     a.yaw = pair ? s.yaw : yaw
@@ -486,10 +536,30 @@ function animate(a, u, s, sim, dt, i, opponent, person, visible) {
   const rate = hold ? 0 : min((a.carry ? 2.7 : 4.42) * a.pace, d * (person ? 12 : 7.2 - 6 * a.delay))
   a.speed = mix(a.speed, rate, ease(rate < a.speed ? 13 : 8, dt))
   const k = pair || (prepare && u.work >= 0.45) ? 1 : min(1, (dt * a.speed) / max(d, 0.00001))
-  const x = a.x,
+  let x = a.x,
     z = a.z
-  a.x = mix(x, goal.x, k)
-  a.z = mix(z, goal.z, k)
+  const walkingPersonal = person && goal === person && !pair && !prepare && !a.job && !a.carry
+  // Rejoin a measured path gradually after loading/carrying or a special
+  // pose whose visual position was offset from the normal walking root.
+  if (walkingPersonal && (resetPosition || a.samples || d < 0.15)) {
+    const p = sampleIndividual(a, goal, sim.t, dt, resetPosition)
+    // A late obstacle or a correction invalidates the historical visual
+    // segment. Never interpolate through geometry or change gameplay state.
+    if (clear(sim, a, p)) {
+      a.x = p.x
+      a.z = p.z
+    } else {
+      a.samples = null
+      a.x = x = goal.x
+      a.z = z = goal.z
+      a.feet.forEach((f) => (f.x = undefined))
+      a.swing = null
+    }
+  } else {
+    a.samples = null
+    a.x = mix(x, goal.x, k)
+    a.z = mix(z, goal.z, k)
+  }
   const dx = a.x - x,
     dz = a.z - z
   const v = dt ? hypot(dx, dz) / dt : 0

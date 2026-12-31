@@ -1,3 +1,4 @@
+import { initEncounter, fieldStatus, encounterOutcome } from './encounter.js'
 import { register, markProgress } from './operation.js'
 import { issueKit, updateHandoffs, stopHandoff, returnPacks } from './kit.js'
 import { faction, sections, equip, knowsRange, grenadier, crossingRisk } from './formations.js'
@@ -216,6 +217,7 @@ function dispatchLabel(p) {
 const initSide = (f) => [f(0), f(1)]
 export class Sim {
   constructor({
+    mode = 'nodes',
     redKit = 'standard',
     blueKit = 'standard',
     redForce = 'field',
@@ -246,6 +248,7 @@ export class Sim {
     morale = 0.9,
   } = {}) {
     this.operation = operation
+    this.mode = !operation && mode === 'field' ? 'field' : 'nodes'
     this.forces = [redForce, blueForce]
     this.packs = redKit === 'ammo' || blueKit === 'ammo'
     this.seed = seed >>> 0
@@ -295,11 +298,12 @@ export class Sim {
     const span = river ? 76 : 66
     this.bases = [P(-span, 0), P(span, 0)]
     this.zones = initSide((s) => ({ x: -col(s) * (river ? 78 : 73), z: 0, w: river ? 80 : 94, d: 156 }))
-    this.doctrine = [doctrine, ['fortify', 'maneuver', 'fire'][stage]]
+    this.doctrine = [doctrine, this.mode==='field' ? 'maneuver' : ['fortify', 'maneuver', 'fire'][stage]]
     this.intel = [[], []]
     this.queue = []
     this.hazards = []
-    initStaff(this, { difficulty, budget, mission, assist })
+    initStaff(this, { difficulty, budget, mission: this.mode === 'field' ? 'normal' : mission, assist })
+    this.scenario.mode = this.mode
     const rival = levels[this.scenario.difficulty]
     this.requests = []
     this.impacts = []
@@ -360,11 +364,16 @@ export class Sim {
     for (let s = 0; s < 2; s++) {
       const army = s ? clamp(rival.army + 0.08 * stage) : clamp(strength, 0.45, 1)
       const roster = (scale === 'large' ? units.concat(reinforcements) : units).concat(sections)
+      // Hard is deliberately a visible larger arcade opponent roster, not
+      // hidden hit-rate modifiers or reinforcement spawning during play.
+      if (s && this.mode === 'field' && this.scenario.difficulty === 'hard') {
+        roster.push(['rifle','蓝峰',4,43,-34,0.34,24,27], ['reserve','蓝湾',4,48,34,0.34,24,27])
+      }
       for (const [i, t] of roster.entries()) {
         let [role, name, n, x, z, load, ammo, sight] = t
         let pos = P(-col(s) * (x + span - 47), z * col(s))
         // Active defenders cover all three sectors at the beginning. No unit is spawned on capture.
-        const post = s && !t[8] ? { 0: 1, 1: 2, 2: 0, 15: 1, 16: 2, 17: 0 }[i] : null
+        const post = this.mode !== 'field' && s && !t[8] ? { 0: 1, 1: 2, 2: 0, 15: 1, 16: 2, 17: 0 }[i] : null
         if (post != null) {
           const site = this.objectives[post]
           pos = P(site.x + (i < 15 ? 5 : 7), site.z + (i < 15 ? -1.5 : 2))
@@ -377,7 +386,7 @@ export class Sim {
         u.post = post
         if (post != null) u.defense = copy(this.objectives[post])
         u.origin = copy(p)
-        u.morale = s ? 0.83 : clamp(morale, 0.3, 1)
+        u.morale = s ? (this.mode==='field' && this.scenario.difficulty==='hard' ? .9 : .83) : clamp(morale, 0.3, 1)
         u.training = s ? rival.training + stage * 0.04 : 1 + experience * 0.18
         equip(u, this.forces[s], t[8])
         issueKit(this, u, s ? blueKit : redKit)
@@ -390,6 +399,10 @@ export class Sim {
             u.state = '等待抢修'
           }
         }
+      }
+      if (this.mode === 'field') {
+        const a = this.spawn(s, 'apc', '山岳', this.nav.free(P(this.bases[s].x, s ? 17 : -17), 1.76), 1, 0, 22, 33)
+        Object.assign(a, {variant:'tank', equipment:'重型装甲单位', origin:copy(a), lane:s ? 17 : -17, slot:roster.length, hp:s ? rival.armor : 100, training:s ? rival.training : 1})
       }
       if (!s && secondArmor > 0) {
         const a = this.spawn(s, 'apc', '玄武', this.nav.free(P(-span - 4, 4), 1.76), 1, 0, 12, 32)
@@ -442,8 +455,13 @@ export class Sim {
     if (operation) register(this, roll, serial, baseSeed)
     initAtoms(this)
     initTraces(this)
-    setPolicy(this, 0, this.network[0].policy, true)
-    this.log(0, '任务下达 · 清剿、排爆、修复、警戒、接网，可随时重排节点', 1)
+    if (this.mode === 'field') {
+      initEncounter(this)
+      this.log(0, '野战遭遇 · 地标仅供定位，双方按剩余可行动战斗组比例结算', 1)
+    } else {
+      setPolicy(this, 0, this.network[0].policy, true)
+      this.log(0, '任务下达 · 清剿、排爆、修复、警戒、接网，可随时重排节点', 1)
+    }
   }
   spawn(side, role, name, p, n, load, ammo, sight) {
     const u = {
@@ -596,7 +614,7 @@ export class Sim {
     const assigned = new Set()
     const previous = this.plans[s]
     const policy = this.network[s].policy
-    if (!s)
+    if (!s && this.mode !== 'field')
       retargetGroups(
         this,
         s,
@@ -825,7 +843,8 @@ export class Sim {
         if (this.staff[s].operations) this.staff[s].operations.liveFront = this.staff[s].operations.front
       }
       if (p.construction) submitWorks(this, s, p.construction)
-      else if (p.policy) setPolicy(this, s, p.policy)
+      else if (p.policy && this.mode !== 'field') setPolicy(this, s, p.policy)
+      else if (p.policy) { /* landmark-only mode ignores node orders */ }
       else if (p.plan) this.applyPlan(p.plan, s)
       else this.redirect(p, s)
       this.log(s, '已确认 · ' + q.text + ' / 延迟 ' + (this.t - q.sent).toFixed(1) + ' 秒', 1)
@@ -1743,9 +1762,35 @@ export class Sim {
     return true
   }
   nextSite(s = 0) {
-    return nextNode(this, s)
+    return this.mode === 'field' ? this.objective : nextNode(this, s)
+  }
+  fieldStatus() {
+    return this.encounter ? fieldStatus(this) : null
+  }
+  fieldDispatch(side) {
+    // Match-level AI pacing in a fictional game. Opponent sees only its
+    // normal intel; no hidden-state access or spawned counterattack units.
+    if (!side || this.queue.some(q => q.side === side)) return
+    const c = this.command[side], o = this.orders[side]
+    const delay = this.scenario.difficulty === 'hard' ? 25 : this.scenario.difficulty === 'standard' ? 40 : 65
+    const status = this.fieldStatus()
+    if (!o.reserve && (this.t >= delay || (status && status.opponentInitial-status.opponent>=2)) && !c.fieldReserveReleased) {
+      c.fieldReserveReleased = true
+      this.order({reserve:true}, side)
+      this.log(side, '遭遇战 · 第二批游戏单位加入交战', 1)
+    }
+    if (this.t < (c.fieldNext || 0)) return
+    c.fieldNext = this.t + delay
+    // Use the same general camera-visible contact information as other modes.
+    const visible = this.intel[side].filter(e => !e.disabled && e.confidence >= .55 && this.t - e.time < 8)
+    const target = visible[0] || this.objective
+    if (d(o.goal, target) > 7) {
+      this.order({mission:'take', group:'all', goal:copy(target), style:'auto'}, side)
+      this.log(side, '遭遇战 · 更新行动目标', 1)
+    }
   }
   direct(s) {
+    if (this.mode === 'field') return this.fieldDispatch(s)
     controlPolicy(this, s)
     const cmd = this.command[s],
       o = this.orders[s]
@@ -1800,6 +1845,7 @@ export class Sim {
     opposing(this, s)
   }
   strategy(s) {
+    if (this.mode === 'field') return this.fieldDispatch(s)
     if (!s || this.orders[s].mission === 'withdraw') this.direct(s)
     const c = this.command[s],
       o = this.orders[s],
@@ -2286,6 +2332,17 @@ export class Sim {
     u.morale = clamp(u.morale + dt * morale, 0.1, 0.99)
   }
   victory() {
+    if (this.mode === 'field') {
+      const outcome = encounterOutcome(this)
+      if (outcome) {
+        if (this.packs) returnPacks(this)
+        this.result = outcome
+        for (const b of this.staff)
+          for (const h of b.history) if (h.before && !h.after) h.after = snapshot(this, b.side)
+        this.log(-1, outcome.reason, 1)
+      }
+      return
+    }
     const forced = this.command[0].retreat != null && this.t - this.command[0].retreat > 18
     const count = this.objectives.filter((o) => o.taken).length
     const defeated = !this.units.some((u) => !u.side && active(u))

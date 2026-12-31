@@ -1877,3 +1877,8 @@ kbd {
     padding: 19px;
   }
 }
+
+/* Match objective and score do not depend on any map landmark. */
+.encounter-score{display:grid;gap:2px;min-width:140px;padding:6px 10px;border:1px solid #86aaa75b;background:#182b30e0;color:#e9ebe6;font-size:12px;line-height:1.2;border-radius:5px}
+.encounter-score b{font-size:13px;color:#cce9df}.encounter-score small{color:#d0b881;font-size:10px;white-space:nowrap}
+@media(max-width:960px),(max-height:600px){.encounter-score{min-width:100px;padding:3px 6px;gap:0}.encounter-score b{font-size:10px}.encounter-score span{font-size:10px}.encounter-score small{font-size:9px}}

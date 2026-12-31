@@ -616,3 +616,151 @@
 #sf-settings .corps-panel .kit-line {
   margin: 5px 0;
 }
+
+/* First screen: show the current win rule and actual equipment before
+   detailed reports; the controls remain attached to each roster item. */
+#sf .sf-mission {
+  padding: 12px;
+  background: #18383b;
+  border-left: 3px solid #85eada;
+  border-radius: 4px;
+}
+#sf .sf-mission .sf-line {
+  align-items: flex-start;
+  margin-bottom: 6px;
+  gap: 8px;
+}
+#sf .sf-mission strong {
+  font-size: 15px;
+  line-height: 1.35;
+}
+#sf .sf-mission p {
+  color: #d4e9e9;
+}
+#sf .sf-shortcuts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
+  gap: 6px;
+}
+#sf .sf-shortcuts button,
+#sf .sf-roster-ctl button,
+#sf .sf-risk button {
+  border: 1px solid #839da755;
+  min-height: 34px;
+  padding: 5px 10px;
+  color: #d9f0f0;
+  text-align: center;
+}
+#sf .sf-shortcuts button.primary {
+  color: #101f1e;
+}
+#sf .sf-roster-group {
+  margin-top: 12px;
+}
+#sf .sf-roster-group > .sf-line {
+  padding: 7px 8px;
+  border-bottom: 1px solid #83b7ba4a;
+  background: #0d252b;
+  color: #c6e6e7;
+  border-radius: 3px 3px 0 0;
+}
+#sf .sf-roster-group > .sf-line span {
+  color: #9ac8c4;
+  font-size: 12px;
+  white-space: nowrap;
+}
+#sf .sf-roster-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 7px;
+  border-bottom: 1px solid #839ba331;
+}
+#sf .sf-roster-row:hover {
+  background: #81d8d414;
+}
+#sf .sf-roster-row.unavailable {
+  opacity: 0.75;
+}
+#sf .sf-equipment {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+#sf .sf-equipment b {
+  color: #e0f8f1;
+  font-size: 14px;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+#sf .sf-equipment small {
+  line-height: 1.3;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#sf .sf-roster-ctl {
+  flex: 0 0 auto;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  align-items: center;
+  text-align: right;
+}
+#sf .sf-roster-ctl span {
+  grid-column: 1 / -1;
+  color: #9fd6c7;
+  font-size: 11px;
+}
+#sf .unavailable .sf-roster-ctl span {
+  color: #ffb485;
+}
+@media (max-width: 630px), (max-height: 450px) {
+  #sf .sf-mission { padding: 6px 9px; }
+  #sf .sf-roster-row { padding: 6px 4px; }
+  #sf .sf-roster-ctl button { padding: 4px 8px; }
+  #sf .sf-equipment b { font-size: 13px; }
+}
+#sf .sf-equipment-quick {
+  margin-bottom: 14px;
+}
+#sf .sf-equipment-quick > .sf-line {
+  padding: 3px 0 9px;
+}
+#sf .sf-equipment-quick .sf-shortcuts {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+#sf .sf-equipment-quick .sf-equipment-button {
+  min-width: 0;
+  min-height: 51px;
+  white-space: normal;
+  display: grid;
+  gap: 3px;
+  justify-items: start;
+  text-align: left;
+  background: #122f35;
+}
+#sf .sf-equipment-button b {
+  color: #b9eadf;
+  font-size: 13px;
+  line-height: 1.25;
+}
+#sf .sf-equipment-button small {
+  color: #adc3c7;
+  font-size: 11px;
+  line-height: 1.2;
+}
+#sf .sf-equipment-button:hover:not(:disabled) {
+  background: #23505a;
+}
+#sf .sf-equipment-button:disabled {
+  opacity: 0.55;
+}
+@media (max-width: 630px), (max-height: 450px) {
+  #sf .sf-equipment-quick .sf-equipment-button {
+    min-height: 38px;
+    padding: 4px 7px;
+  }
+  #sf .sf-equipment-button b { font-size: 12px; }
+  #sf .sf-equipment-quick { margin-bottom: 6px; }
+}

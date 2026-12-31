@@ -279,8 +279,8 @@ export class Battle {
           blocked,
         })),
         link: s.command[0].link,
-        n: s.objectives.reduce((a, o) => a + (o.friendly || 0), 0),
-        opp: s.objectives.reduce((a, o) => a + (o.enemy || 0), 0),
+        n: s.mode === 'field' ? s.fieldStatus().own : s.objectives.reduce((a, o) => a + (o.friendly || 0), 0),
+        opp: s.mode === 'field' ? s.fieldStatus().opponent : s.objectives.reduce((a, o) => a + (o.enemy || 0), 0),
       })
     if (s.tick % 10 === 0 || s.result)
       for (const [i, u] of s.units.entries())
@@ -533,8 +533,8 @@ export class Battle {
       html =
         tab === 0
           ? `<div class="briefbar"><span>${icon('flag', 15)} 任务指令</span><small>${doc[s.doctrine[0]][0]}</small></div>
-  <div class="pair split">${select('mission', o.mission)}${select('group', o.group)}</div>
-  <div class="pair pick">${btn('aim', icon('pin', 15) + (this.aim ? '取消选点' : at ? at.code + ' · ' + at.name : '设点 ' + xy(o.goal)), this.aim ? 'active' : '', '点击后在地图上选择任务目标')}${ib('homeGoal', 'reset', '恢复自动夺点')}</div>
+  <div class="pair split">${select('mission', o.mission, s.mode==='field'?{...plan.mission[1],take:'前进'}:plan.mission[1])}${select('group', o.group)}</div>
+  <div class="pair pick">${btn('aim', icon('pin', 15) + (this.aim ? '取消选点' : at ? at.code + ' · ' + at.name : '设点 ' + xy(o.goal)), this.aim ? 'active' : '', '点击后在地图上选择任务目标')}${ib('homeGoal', 'reset', s.mode === 'field' ? '恢复默认行动目标' : '恢复自动夺点')}</div>
   <div class="sub">战术风格</div>
   <div class="styles">${Object.entries(plan.style[1])
     .map(([k, v]) => btn('style/' + k, v, o.style === k ? 'active' : ''))
@@ -545,7 +545,7 @@ export class Battle {
             : '<div id="tabdata"></div>'
     $('#orders').innerHTML =
       `<div class="tabs">${['任务', '授权', '编组', '后勤'].map((t, i) => btn('tab/' + i, t, tab === i ? 'current' : '')).join('')}${ib('collapse', this.collapsed ? 'add' : 'minus', '收放面板')}</div>
-  ${this.collapsed ? '' : '<div class="nd-links">' + btn('planner', icon('map', 16) + (s.tick ? '战术图' : '推演部署') + '<kbd>P</kbd>', 'planopen', '调整编组、路线与工事 · P') + btn('nodes', icon('radio', 16) + '节点指挥<kbd>N</kbd>', 'planopen', '节点指挥 · N') + '</div>'}
+  ${this.collapsed ? '' : '<div class="nd-links">' + btn('planner', icon('map', 16) + (s.tick ? '战术图' : '推演部署') + '<kbd>P</kbd>', 'planopen', '调整编组、路线与工事 · P') + (s.mode === 'field' ? '' : btn('nodes', icon('radio', 16) + '节点指挥<kbd>N</kbd>', 'planopen', '节点指挥 · N')) + '</div>'}
   ${this.collapsed ? '' : btn('quick/pick', icon('army', 16) + '现场指挥 <small>点我方标记选队</small><kbd>V</kbd>', 'q-open')}
   ${this.collapsed ? '' : btn('staff', icon('pulse', 16) + '参谋态势板 <b id="sf-budget"></b><kbd>T</kbd>', 'sf-open')}
   <div class="orderbody"  ${this.collapsed ? 'hidden' : ''}>${html}</div><div id="delivery"></div>`
@@ -610,7 +610,7 @@ export class Battle {
     if (!this.world.fog && this.intelId) u = s.units.find((t) => t.id === this.intelId)
     const close = ib('clear', 'close', '关闭详情')
     return u
-      ? `<div class="pair"><h3>${u.side ? '敌方 · ' : ''}${u.name}　<em>${u.tradeName || names[u.role]}</em></h3>${close}</div>
+      ? `<div class="pair"><h3>${u.side ? '敌方 · ' : ''}${u.name}　<em>${u.variant === 'tank' ? '主战坦克' : u.tradeName || names[u.role]}</em></h3>${close}</div>
   ${u.equipment ? '<p class="kit-line">' + u.equipment + (u.grenades != null ? ' · 剩余 ' + u.grenades + ' 枚' : '') + (u.cellPower != null ? ' · 电量 ' + Math.ceil(u.cellPower) + ' 秒' : '') + '</p>' : ''}
   ${kitText(u) ? '<p class="kit-line">' + kitText(u) + '</p>' : ''}
   ${s.t - (u.rushWarn ?? -10) < 4 ? '<div class="danger">开阔地连续受火 · 改线或封烟</div>' : ''}
@@ -669,7 +669,7 @@ export class Battle {
       $('.sf-intercept'),
       direct?.directive
         ? '接管 ' +
-            names[direct.role] +
+            (direct.variant==='tank'?'主战坦克':names[direct.role]) +
             ' · ' +
             actions[direct.directive.kind].name +
             ' · 点图修正 · ' +
@@ -678,8 +678,10 @@ export class Battle {
             btn('releaseDirect', '退出', 'link')
         : '',
     )
+    const f = s.fieldStatus()
     livePanel(
       $('#targets'),
+      f ? '<div class="encounter-score" title="战斗组数；低于初始20%并持续15秒结算。"><b>野战遭遇</b><span>我 '+f.own+'/'+f.ownInitial+'　敌 '+f.opponent+'/'+f.opponentInitial+'</span><small>' + (f.phase==='engage' ? '击败对方战斗组 · 地标不计分' : (f.phase==='winning'?'胜利':f.phase==='losing'?'失败':'平局')+'倒计时 '+Math.max(0,Math.ceil(f.required-f.hold))+'秒')+'</small></div>' :
       s.objectives
         .map((v, i) =>
           btn(
@@ -730,7 +732,7 @@ export class Battle {
                 ' / ' +
                 u.name +
                 '</b><span>' +
-                (u.tradeName || names[u.role]) +
+                (u.variant === 'tank' ? '主战坦克' : u.tradeName || names[u.role]) +
                 '</span><span>' +
                 activity(u) +
                 '</span>',
@@ -839,7 +841,7 @@ export class Battle {
     const warn =
       cmd.retreat != null
         ? '撤退倒计时 ' + Math.max(0, Math.ceil(18 - t + cmd.retreat)) + ' 秒 · 改令可取消'
-        : '控制 ' +
+        : f ? '击败对方战斗组 · 地标不计分' : '控制 ' +
           s.objectives.filter((v) => v.taken).length +
           ' / 3　' +
           (this.aim
@@ -849,7 +851,7 @@ export class Battle {
               : 'N 节点指挥 · P 调整计划')
     setHTML(
       $('#tips'),
-      btn('target', icon('flag', 14) + warn, 'tipline') +
+      (f ? '<span class="tipline">'+icon('flag',14)+warn+'</span>' : btn('target', icon('flag', 14) + warn, 'tipline')) +
         '<small>' +
         (this.layer === 'actions'
           ? '虚线圈为推断线索 · I 检查动作与协同'
@@ -1100,6 +1102,7 @@ export class Battle {
         }
         break
       case 'nodes':
+        if(s.mode === 'field') { this.app.toast('野战遭遇中地标仅用来定位'); break }
         openNodes(this.app, s)
         break
       case 'planner':
@@ -1114,7 +1117,7 @@ export class Battle {
           if (!this.deck.active && !s.staff[0].direct) {
             this.selected = this.intelId = null
             this.deck.cancel()
-            this.site = { code: target.code, act: '' }
+            this.site = s.mode === 'field' ? null : { code: target.code, act: '' }
           }
         }
         break

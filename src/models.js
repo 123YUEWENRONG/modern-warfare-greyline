@@ -424,6 +424,57 @@ function turret(s, wreck) {
   }
   return a.done()
 }
+// A fictional tracked heavy-unit silhouette for visual recognition. It
+// deliberately uses the existing APC simulation role; these are only art.
+function heavyHull(s, wreck) {
+  const a = new Kit(), color = wreck ? 0x55493e : cloth[s], border = wreck ? dark : trim[s]
+  a.tile = wreck ? 3 : 0
+  a.b(dark, 0, .54, 0, 2.48, .67, 5.62)
+  a.b(color, 0, 1.14, -.19, 2.86, .75, 4.89)
+  a.b(color, 0, 1.19, 2.31, 2.46, .61, 1.13, .31)
+  a.b(border, 0, 1.59, -.4, 2.54, .14, 3.87)
+  a.b(dark, 0, 1.48, 2.34, 1.74, .07, .56, .31)
+  for (const i of [-1, 1]) {
+    a.b(border, i * 1.46, 1.26, -.26, .128, .35, 4.48)
+    for (let k=0;k<5;k++) {
+      a.b(color, i*1.51, 1.17, -2.01+k*.84, .09, .38, .77,0,0,.12*i)
+    }
+    a.b(wreck ? dark : tape[s], i*1.565, 1.19, -.14, .025,.16,.46)
+    a.b(dark, i*1.05, 1.32, 2.84, .34,.23,.15)
+    a.b(wreck ? dark : 0xdcd4ad, i*1.05, 1.34, 2.925, .21,.12,.028)
+  }
+  return a.done()
+}
+function heavyTrack(wreck) {
+  const a = new Kit(), c = wreck ? 0x493f39 : 0x302f2d
+  a.tile = wreck ? 3 : 0
+  a.b(c, 0, .52, 0, .49, .82, 4.8)
+  for (let i=0;i<2;i++) {
+    const y=i?.99:.06
+    for (let k=0;k<17;k++) a.b(i ? 0x49483e : c,0,y,-2.44+.305*k,.53,.065,.25)
+  }
+  for (const sign of [-1,1]) {
+    a.cy(c,0,.52,sign*2.37,.49,.49,0,0,PI/2)
+    for(let k=0;k<7;k++) {
+      const angle=(k-3)*PI/7
+      a.b(0x414139,0,.52+.47*sin(angle),sign*(2.37+.47*cos(angle)),.53,.06,.22,sign*(angle+PI/2))
+    }
+  }
+  return a.done()
+}
+function heavyTurret(s, wreck) {
+  const a = new Kit(), c = wreck ? 0x5b4b42 : cloth[s], border = wreck ? dark : trim[s]
+  a.tile = wreck ? 3 : 0
+  a.cy(dark,0,1.69,-.15,.84,.13)
+  a.add(new T.CylinderGeometry(.87,1.15,.55,8),c,0,2.01,-.15,0,PI/8)
+  for(const sign of [-1,1]) a.b(border,sign*.79,2.05,-.23,.22,.27,.78,0,-.33*sign)
+  a.b(border,0,2.21,-.16,1.38,.09,1.32)
+  a.b(c,0,2.04,.81,.58,.39,.39)
+  // Long stylized outline distinguishes the heavy unit at normal zoom.
+  a.cy(border,0,2.05,1.99,.11,2.11,PI/2)
+  a.b(wreck?dark:tape[s],0,2.264,-.18,.57,.019,.21)
+  return a.done()
+}
 // The cargo carrier has an exposed bed, three axles, a folding tail lift
 // and a separate load so stock changes are visible without the HUD.
 function supplyTruck(s, wreck) {
@@ -1530,7 +1581,8 @@ export function buildModels(scene, quality = 1) {
   }
   function vehiclePose(u, sim, dt, visible) {
     const wreck = !!(u.wreck || (u.role === 'hq' && u.hp <= 0)),
-      truck = u.role === 'supply'
+      truck = u.role === 'supply',
+      heavyUnit = u.role === 'apc' && u.variant === 'tank'
     const s = u.side,
       t = sim.t,
       yaw = u.yaw || 0,
@@ -1559,8 +1611,8 @@ export function buildModels(scene, quality = 1) {
       wreck ? -0.104 : u.disabled ? 0.053 : 0,
     )
     draw(
-      'vehicle' + u.role + s + wreck,
-      () => (truck ? supplyTruck(s, wreck) : vehicle(s, u.role, wreck)),
+      'vehicle' + u.role + (heavyUnit ? 'Tank' : '') + s + wreck,
+      () => heavyUnit ? heavyHull(s, wreck) : truck ? supplyTruck(s, wreck) : vehicle(s, u.role, wreck),
       root,
       rot,
       ONE,
@@ -1568,14 +1620,17 @@ export function buildModels(scene, quality = 1) {
     )
     shadow(root, Q(0, a.hull), 1.993, 3.933)
     for (const j of [-1, 1]) {
-      const axles = truck ? [-2.167, -0.911, 2.12] : [-2.054, -0.688, 0.678, 2.044]
+      if (heavyUnit) {
+        draw('trackTank' + wreck, () => heavyTrack(wreck), V(j*1.47,0,0).applyQuaternion(rot).add(root), rot, ONE, 32)
+      }
+      const axles = heavyUnit ? [-1.92,-.96,0,.96,1.92] : truck ? [-2.167, -0.911, 2.12] : [-2.054, -0.688, 0.678, 2.044]
       for (let k = 0; k < axles.length; k++) {
         if (wreck && j === 1 && k === 1) continue
-        const offset = V(j * (truck ? 1.11 : 1.194), 0.504, axles[k])
+        const offset = V(j * (heavyUnit ? 1.71 : truck ? 1.11 : 1.194), 0.504, axles[k])
           .applyQuaternion(rot)
           .add(root)
         const spin = rot.clone().multiply(Q(a.travel / 0.497, 0, wreck ? 0.086 * cos(13 * k) : 0))
-        draw('wheel' + s + wreck, () => wheel(s, wreck), offset, spin)
+        draw('wheel' + (heavyUnit ? 'Tank' : '') + s + wreck, () => wheel(s, wreck), offset, spin, heavyUnit ? V(.53,.68,.68) : ONE)
       }
     }
     if (u.role === 'hq' && !wreck) {
@@ -1600,8 +1655,8 @@ export function buildModels(scene, quality = 1) {
     if (u.role === 'apc') {
       const base = V(0, 0, 0.112).applyQuaternion(rot).add(root)
       draw(
-        'turret' + s + wreck,
-        () => turret(s, wreck),
+        'turret' + (heavyUnit ? 'Tank' : '') + s + wreck,
+        () => heavyUnit ? heavyTurret(s, wreck) : turret(s, wreck),
         base,
         rot.clone().multiply(Q(wreck ? 0.091 : 0, a.yaw - a.hull, wreck ? 0.167 : 0)),
         ONE,

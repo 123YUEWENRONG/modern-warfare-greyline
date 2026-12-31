@@ -306,7 +306,7 @@ export function advise(s, i, units = body(s, i)) {
   const list = []
   const add = (weight, title, reason, choice, u, code) =>
     list.push({ weight, title, reason, choice, uid: u?.id, code })
-  for (const o of s.objectives) {
+  for (const o of s.mode === 'field' ? [] : s.objectives) {
     const k = o.code,
       mode = n.policy.modes[k],
       risk = threats(s, i, o, 19)
@@ -434,7 +434,7 @@ export function advise(s, i, units = body(s, i)) {
       approval.text,
       '在收发记录中复核。修正需传递时间，超时保留库存。',
     )
-  if (!list.length) add(20, '当前态势稳定', '尚未发现紧急断点', '可加速推演。接敌后复核首攻方向，保留预备队。')
+  if (!list.length) add(20, '当前态势稳定', '尚未发现紧急断点', s.mode === 'field' ? '可加速推演，参见顶部胜负条件。' : '可加速推演。接敌后复核首攻方向，保留预备队。')
   return list.sort((a, b) => b.weight - a.weight).slice(0, cfg.dangerLimit)
 }
 export function missionWin(s) {

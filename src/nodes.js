@@ -64,7 +64,7 @@ export function initNodes(s, policy) {
   }))
   for (const [i, o] of s.objectives.entries())
     Object.assign(o, {
-      owner: 1,
+      owner: s.mode === 'field' ? null : 1,
       label: labels[i],
       status: '待清剿',
       reason: '等待分队进入作业区',
@@ -82,6 +82,7 @@ export function initNodes(s, policy) {
   s.prioritySequence = s.network[0].policy.sequence
   s.doctrine[0] = s.network[0].policy.doctrine
   rebuild(s)
+  if (s.mode === 'field') for (const o of s.objectives) Object.assign(o,{label:'地标',status:'地标',reason:'仅供定位，不提供比赛收益'})
 }
 function record(s, o, side, kind, title, reason, result, u = null) {
   const origin = u || { id: 0, name: o.name, side, ...pt(o) }
@@ -406,6 +407,7 @@ function assignPosts(s, side) {
   }
 }
 export function controlPolicy(s, side) {
+  if (s.mode === 'field') return
   assignPosts(s, side)
 }
 function advance(s, o, j, u) {
@@ -609,6 +611,7 @@ function assess(s, o) {
   staff(s, o, j, near[side])
 }
 export function updateNodes(s) {
+  if (s.mode === 'field') return
   if (s.tick % 5 !== 0 && s.tick !== 1) return
   for (const code of s.prioritySequence) assess(s, byCode(s, code))
   checkCrossings(s)
@@ -664,6 +667,7 @@ export function runNodeWork(s, u, dt) {
   return true
 }
 export function damageNodes(s, p, radius) {
+  if (s.mode === 'field') return
   for (const o of s.objectives) {
     if (d(p, o) > radius * 0.6 || o.broken || o.owner === null) continue
     o.broken = true

@@ -11,7 +11,7 @@ const tool = (k, label, art, cls = '', hint = '') =>
 const text = (el, str) => {
   if (el.textContent !== str) el.textContent = str
 }
-const role = (u) => u.tradeName || names[u.role] || '分队'
+const role = (u) => u.variant === 'tank' ? '主战坦克' : u.tradeName || names[u.role] || '分队'
 const available = (u) => u && u.side === 0 && living(u) && !u.abandoned
 const current = (b, id) => b.s.units[id - 1]
 const arc = (d) => actions[d?.kind]?.aim === 'arc'

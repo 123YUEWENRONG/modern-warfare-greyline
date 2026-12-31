@@ -581,6 +581,7 @@ function drawBrief(c, sim) {
   path([...zone, [0, H], [0, 0]], null, 1, friendly + '22')
   path(zone, friendly + 'a5', 1.35, null, [7, 4])
 
+  if (sim.mode !== 'field') {
   // Functional links belong to the public briefing, never to unit intel.
   for (let i = 0; i < sites.length; i++) {
     const a = sites[i],
@@ -644,6 +645,7 @@ function drawBrief(c, sim) {
       friendly,
     )
   }
+  }
   disc(base, H / 2, 23, '#391d22dc', friendly + 'c7', 1.2, [3, 3])
   box(base - 13, H / 2 - 8, 26, 16, dark, friendly, 2)
   path(
@@ -669,6 +671,7 @@ function drawBrief(c, sim) {
   for (const o of sites) {
     const x = X(o.x),
       y = Y(o.z)
+    if(sim.mode==='field') { diamond(x,y,7,'#243136','#a6afb2',1); text(o.name,x,y-18,'#a6afb2',13,600,'center',dark); continue }
     disc(x, y, 24, '#ff903e22', hot, 1.6, [5, 4])
     for (let i = 0; i < 4; i++) {
       const a = (i * Math.PI) / 2
@@ -752,6 +755,7 @@ function drawMini(c, sim, data, bg) {
     const x = X(o.x),
       y = Y(o.z),
       color = o.blocked ? '#d1a6ff' : o.online || o.taken ? friendly : hot
+    if(sim.mode==='field') { diamond(x,y,6,'#243136','#a6afb2',1); text(o.name,x,y-18,'#a6afb2',12,500,'center','#111b1d'); continue }
     disc(x, y, 25, color + '18', color, 2.6, [6, 4])
     const state = o.status || o.label
     if (state) text(state, x + 14, y - 32, color, 17, 700, 'left', '#111b1d')
@@ -813,7 +817,8 @@ function drawReport(c, sim, data) {
         null,
         [3, 4],
       )
-    disc(a.x, a.y, 25, a.color + '1f', a.color, 1.3, [4, 3])
+    if(sim.mode==='field') diamond(a.x,a.y,6,'#243136','#a6afb2',1)
+    else disc(a.x, a.y, 25, a.color + '1f', a.color, 1.3, [4, 3])
   }
   let label
   const trails = [...(data.trails || [])].sort(

@@ -1,7 +1,9 @@
+import { yard } from './yard.js'
 import { expand } from './frontier.js'
 import { quarry } from './quarry.js'
 // Metres, x east and z south. Shared between the renderer and the offline simulation.
 export function makeMap(stage = 0, theater = 'village') {
+  if (theater === 'yard') return yard(stage)
   return expand(coreMap(stage, theater))
 }
 function coreMap(stage, theater) {

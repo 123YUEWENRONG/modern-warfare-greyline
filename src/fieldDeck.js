@@ -201,6 +201,7 @@ export class FieldDeck {
         selectUnits(s, u.id) +
         tool('center', '', 'scope', 'q-icon', '定位分队') +
         '<span class="q-state"></span>' +
+        (!d && u.members ? btn('watch', '跟拍', 'q-watch', '跟拍分队 · Z') : '') +
         tool('sight', '视界', 'eye', this.eye ? 'lit' : '', '青色观察 · 金色直射 · 橙色遮挡') +
         (d ? '' : tool('info', '详情', 'logs', this.details ? 'lit' : '')) +
         tool('close', '', 'close', 'q-icon', '取消并关闭')

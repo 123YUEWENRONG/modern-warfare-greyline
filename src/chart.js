@@ -340,6 +340,27 @@ function drawBase(c, map, mode) {
           ]
     path(points, paper ? '#6e654e90' : '#d6d2ae75', 0.85, null, [7, 4])
   }
+  for (const z of map.rails || []) {
+    for (const edge of [-0.85, 0.85])
+      path(
+        [
+          [X(-92), Y(z + edge)],
+          [X(92), Y(z + edge)],
+        ],
+        paper ? '#6f5a43' : '#d0c7ab',
+        0.65,
+      )
+    path(
+      [
+        [X(-92), Y(z)],
+        [X(92), Y(z)],
+      ],
+      paper ? '#65554494' : '#e0d2ad77',
+      3.6,
+      null,
+      [0.8, 3],
+    )
+  }
   for (const t of map.trenches || []) {
     const a = (t.w * W) / WIDTH,
       b = (t.d * H) / DEPTH

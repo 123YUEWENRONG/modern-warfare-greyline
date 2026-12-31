@@ -252,6 +252,7 @@ export function memberRoster(s, uid, known = []) {
     const report = contact ? ' · 观察' + human(names[contact.role] || '目标') : ''
     const condition = m.suppression > 0.54 || m.fatigue > 0.8 || m.hp <= 38
     const status = down ? (c?.dead ? '阵亡' : '失能') : poses[m.posture] || '警戒'
+    const peer = m.partnerId && u.members.find((v) => v.id === m.partnerId && v.hp)
     const text = down
       ? c?.dead || c?.evacuated
         ? ''
@@ -260,10 +261,11 @@ export function memberRoster(s, uid, known = []) {
           : c?.compress
             ? '已加压包扎'
             : '需要止血'
-      : human(m.reason) + report
+      : human(m.reason) + report + (peer ? ' · 搭档 ' + human(peer.name) : '')
     const hasLog = s.events?.some((e) => e.side === 0 && e.uid === u.id && e.memberId === m.id)
     return `<article class="ax-person ${down ? 'ax-out' : condition ? 'ax-risk' : ''}">
    <div><strong>${human(m.name)}</strong><b>${human(role)}</b>${hasLog ? button('history/' + m.id, '记录' + icon('chevron', 12), 'ax-history', 'aria-label="' + human(m.name) + ' 个人记录"') : '<small>' + status + '</small>'}</div>
+   ${m.serial ? '<small>服役编号 ' + String(m.serial).padStart(3, '0') + '　出战 ' + (m.tours + 1) + ' 场　训练 ' + pct(m.training) + '</small>' : ''}
    ${text ? '<p>' + text + '</p>' : ''}
    ${
      down

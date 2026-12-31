@@ -4,6 +4,7 @@ import { configure, fireWindow, screen, enter } from './approach.js'
 // Buffered orders use simulation time only. The renderer never authorizes a shot.
 import { event, mirror } from './atoms.js'
 import { leave } from './traces.js'
+import { knownWound } from './rescue.js'
 const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v))
 export const distance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z)
 export const living = (u) => !!u && u.n > 0 && !u.wreck && !u.disabled
@@ -376,6 +377,7 @@ export function subjects(s, u, kind) {
           c.side === i &&
           !c.dead &&
           !c.evacuated &&
+          knownWound(s, u, c) &&
           (!c.carrierId || c.carrierId === u.id) &&
           (!c.responding || c.responding === u.id),
       )

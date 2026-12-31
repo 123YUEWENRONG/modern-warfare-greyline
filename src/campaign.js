@@ -1,3 +1,4 @@
+import { settle } from './operation.js'
 // Campaign checkpoints store the deployment, then a timestamped command log.
 // Restoring a checkpoint never feeds renderer state back into tactical choices.
 const cap = (v, min = 0, max = 1) => Math.min(max, Math.max(min, v))
@@ -41,10 +42,11 @@ export function procurement(c) {
       '补充兵员',
       '兵力补至满编，优先接回伤员',
       2,
-      c.strength < 0.999,
+      c.strength < 0.999 || (c.operation && c.hospital > 0),
       () => {
         c.strength = 1
         c.hospital = 0
+        for (const r of c.roll || []) r.wait = 0
       },
     ],
     [
@@ -106,6 +108,7 @@ export function procurement(c) {
       1,
       c.morale < 0.999,
       () => {
+        for (const r of c.roll || []) r.strain = 0
         c.morale = 1
         c.experience = cap(c.experience + 0.1)
       },
@@ -149,7 +152,9 @@ export function after(c, s, debug) {
   delete copy.deployment
   delete copy.policy
   copy.stage = 0
-  copy.theater = { village: 'river', river: 'quarry', quarry: 'village' }[c.theater] ?? 'village'
+  copy.theater =
+    { village: 'river', river: 'quarry', quarry: 'yard', yard: 'village' }[c.theater] ?? 'village'
   copy.seed = c.baseSeed + copy.history.length * 101
+  if (c.operation) settle(copy, s)
   return copy
 }

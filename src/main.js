@@ -1,3 +1,5 @@
+import { beginOperation, sectors, setSector } from './operation.js'
+import { overview, rollCall } from './operationUI.js'
 import { kits } from './kit.js'
 import { faction } from './formations.js'
 import { width as mapWidth, depth as mapDepth } from './frontier.js'
@@ -32,14 +34,14 @@ const game = $('#game'),
   modal = $('#modal')
 function read(key, def) {
   try {
-    return JSON.parse(localStorage.getItem((key === 'settings' ? 'gl1.' : 'gl2.7.') + key)) ?? def
+    return JSON.parse(localStorage.getItem((key === 'settings' ? 'gl1.' : 'gl3.') + key)) ?? def
   } catch {
     return def
   }
 }
 function write(key, val) {
   try {
-    localStorage.setItem((key === 'settings' ? 'gl1.' : 'gl2.7.') + key, JSON.stringify(val))
+    localStorage.setItem((key === 'settings' ? 'gl1.' : 'gl3.') + key, JSON.stringify(val))
     return true
   } catch {
     return false
@@ -84,7 +86,14 @@ const app = {
     quality: matchMedia('(pointer:coarse)').matches ? 0 : 1,
     pace: 'slow',
   }),
-  save: read('save', null),
+  slot: 'campaign',
+  slots: { campaign: read('campaign', null), free: read('free', null) },
+  get save() {
+    return this.slots[this.slot]
+  },
+  set save(value) {
+    this.slots[this.slot] = value
+  },
   mode: 'menu',
   toast(t) {
     $('#toast').innerText = t
@@ -93,7 +102,7 @@ const app = {
     this.timer = setTimeout(() => $('#toast').classList.remove('visible'), 2900)
   },
   store() {
-    if (!write('save', this.save) && !this.storageWarn) {
+    if (!write(this.slot, this.save) && !this.storageWarn) {
       this.storageWarn = true
       this.toast('本地存储不可用，进度将保留到关闭页面。')
     }
@@ -140,7 +149,7 @@ const app = {
   },
   dispose() {
     if (this.b) {
-      this.b.world.dispose()
+      this.b.world?.dispose()
       this.b = null
     }
     this.close()
@@ -151,7 +160,8 @@ const app = {
     this.dispose()
     this.mode = 'menu'
     this.sound.scene('menu')
-    const resume = this.save && this.save.kind !== 'done'
+    const resume = this.slots.campaign
+    const free = this.slots.free && this.slots.free.kind !== 'done'
     game.innerHTML = `<main class="splash">
   <div id="art"></div><div id="grain"></div><div class="fogveil"></div>
   <div class="splashbar"><span>${mark} 灰线行动 <b>/</b> <small>OP. GRAYLINE</small></span>${homeStrip()}</div>
@@ -159,35 +169,52 @@ const app = {
    <div class="eyebrow"><i></i>现代战争</div>
    <h1>灰线</h1><div class="latin">GRAYLINE</div>
    <div class="menuactions">
-    ${btn(resume ? 'continue' : 'new', '<span>' + icon('play', 18) + (resume ? '继续战役' : '开始战役') + '</span>' + icon('next', 24), 'primary launch')}
-    ${resume ? btn('new', icon('reset') + '新战役', 'menulink') : ''}
+    ${btn(resume ? 'continue' : 'new', '<span>' + icon('play', 18) + (resume ? (resume.kind === 'done' ? '查看战役结局' : '继续归途行动') : '开始归途行动') + '</span>' + icon('next', 24), 'primary launch')}
+    ${btn('free', icon('map') + (free ? '继续自由作战' : '自由作战'), 'menulink')}
+    ${resume || free ? '<div class="op-restart">' + (resume ? btn('new', icon('reset', 14) + '新战役', 'link') : '') + (free ? btn('skirmish', icon('reset', 14) + '新自由局', 'link') : '') + '</div>' : ''}
     ${btn('intro', icon('book') + '游戏介绍与兵种速查', 'menulink sf-menu-intro')}
     ${btn('options', icon('settings') + '游戏设置', 'menulink')}
    </div>
   </div>
-  <footer class="splashfoot"><span><i class="light"></i> 单人战役　<span class="muted">/　战术即时战略</span></span>${dl}<span class="mono version">GL–01　 /　 V 2.7</span></footer></main>`
+  <footer class="splashfoot"><span><i class="light"></i> 单人战役　<span class="muted">/　战术即时战略</span></span>${dl}<span class="mono version">GL–01　 /　 V 3.0</span></footer></main>`
   },
   restart() {
     let seed = this.save ? Math.floor(Math.random() * 85000) + 1000 : 337
     this.c = { ...fresh(seed), scale: 'large' }
-    this.save = { kind: 'brief', c: this.c }
+    if (this.slot === 'campaign') {
+      beginOperation(this.c)
+      this.hub()
+    } else {
+      this.save = { kind: 'brief', c: this.c }
+      this.store()
+      this.prepare()
+    }
+  },
+  hub() {
+    this.dispose()
+    this.mode = 'campaign'
+    const prep = this.save?.c === this.c ? this.save.prep : undefined
+    this.save = { kind: this.c.finished ? 'done' : 'route', c: this.c, prep }
     this.store()
-    this.prepare()
+    this.sound.scene('menu')
+    overview(this)
   },
   resume() {
     if (!this.save) return
-    this.c = this.save.c
+    this.c = this.save.b?.cfg ?? this.save.c
     if (this.save.kind === 'battle') this.launch(this.save.b)
     else if (this.save.kind === 'report') this.launch(this.save.b, true)
+    else if (this.c.operation && this.save.kind !== 'brief') this.hub()
+    else if (!this.c.operation && this.save.kind === 'done') this.restart()
     else this.prepare()
   },
   prepare() {
     this.dispose()
     this.mode = 'brief'
     this.sound.scene('menu')
-    this.draft = clone(this.c)
+    this.draft = clone(this.save?.prep ?? this.c)
     this.draft.sequence ??= 'ABC'
-    this.draft.spent = []
+    this.draft.spent ??= []
     this.briefTab = this.c.history.length ? 'shop' : 'doctrine'
     this.brief()
   },
@@ -199,21 +226,31 @@ const app = {
     c.sequence ??= 'ABC'
     c.climate ??= 'mixed'
     if (c.policy) Object.assign(c.policy, { sequence: c.sequence, doctrine: c.doctrine })
+    this.save = { kind: 'brief', c: this.c, prep: c }
+    this.store()
     const shop = this.briefTab === 'shop',
       fee = Number(!!k && old !== c.doctrine),
       budget = c.points - fee
     game.innerHTML = `<main class="backdrop"><section class="room">
-  <header class="roomtop"><div class="row">${ib('menu', 'left', '返回主菜单')}${mark}<strong>前线指挥所</strong></div>
+  <header class="roomtop"><div class="row">${ib(c.operation ? 'board' : 'menu', 'left', c.operation ? '返回战役地图' : '返回主菜单')}${mark}<strong>前线指挥所</strong></div>
   <div class="steps">${st.points.map((t, i) => '<span class="here"><b>' + 'ABC'[i] + '</b>' + t + '</span>').join('')}</div>
   <div class="row">${ib('help', 'book', '指挥手册')}${ib('options', 'settings', '设置')}</div></header>
-  <div class="theaterbar"><div><small>战场</small>${Object.entries(theaters)
-    .map(([id, v]) => btn('theater/' + id, v.name, c.theater === id ? 'chosen' : ''))
-    .join(
-      '',
-    )}</div><div><small>兵力</small>${btn('scale/standard', '标准', c.scale === 'standard' ? 'chosen' : '')}${btn('scale/large', '加强', c.scale === 'large' ? 'chosen' : '')}</div></div>
+  <div class="theaterbar"><div>${
+    c.operation
+      ? btn('board', icon('map', 15) + '战役地图', '') +
+        '<b>0' +
+        (k + 1) +
+        ' / 04　' +
+        sectors[c.theater].title +
+        '</b>'
+      : '<small>战场</small>' +
+        Object.entries(theaters)
+          .map(([id, v]) => btn('theater/' + id, v.name, c.theater === id ? 'chosen' : ''))
+          .join('')
+  }</div><div><small>兵力</small>${btn('scale/standard', '标准', c.scale === 'standard' ? 'chosen' : '')}${btn('scale/large', '加强', c.scale === 'large' ? 'chosen' : '')}</div></div>
   <div class="briefgrid">
-   <section class="mapboard"><div class="briefhead">${caption('自由作战　 /　 264 × 176 m')}<h2>${st.name}</h2></div>
-   <p><strong class="own-force">${faction(c.redForce).name} · ${kits[c.redKit || 'standard'].name}</strong>　对　<strong class="other-force">${faction(c.blueForce).name} · ${kits[c.blueKit || 'standard'].name}</strong>　·　${st.hint}</p>
+   <section class="mapboard"><div class="briefhead">${caption((c.operation ? sectors[c.theater].task : '自由作战') + '　 /　 264 × 176 m')}<h2>${st.name}</h2></div>
+   <p><strong class="own-force">${faction(c.redForce).name} · ${kits[c.redKit || 'standard'].name}</strong>　对　<strong class="other-force">${faction(c.blueForce).name} · ${kits[c.blueKit || 'standard'].name}</strong>　·　${c.operation ? sectors[c.theater].objective + ' 或按自由夺控条件取胜。' : st.hint}</p>
    <canvas class="chart" id="briefChart"></canvas>
    <div class="maplegend"><label class="sequence">优先顺序<select id="sequence" aria-label="节点优先顺序">${['ABC', 'ACB', 'BAC', 'BCA', 'CAB', 'CBA'].map((seq) => '<option value="' + seq + '" ' + (seq === c.sequence ? 'selected' : '') + '>' + [...seq].join(' → ') + '</option>').join('')}</select></label>${climatePicker(c.climate)}${btn('preNodes', icon('radio', 16) + '节点指挥', 'nd-brief')}</div>
    <p class="note">${c.policy ? [...c.sequence].map((code) => code + ' ' + { take: '夺取', block: '封锁', drop: '放弃' }[c.policy.modes[code]]).join('　') : '点击地图选首攻，打开节点指挥可改封锁与弃守。'}　限时 9 分钟</p></section>
@@ -272,7 +309,12 @@ const app = {
    </section>
   </div>
   <footer class="briefbottom"><span class="muted mono">SEED　${c.seed}　 /　${'第 ' + (k + 1) + ' 场'}</span><span class="muted">可在战术图上编组、绘制路线与设置出发时间</span>${btn('deploy', '直接进入', 'ghost')}${btn('planStart', icon('map', 18) + '推演部署' + icon('next', 18), 'primary')}</footer></section></main>`
-    this.mapData = { map: makeMap(0, c.theater), stage: 0, theater: c.theater, sequence: c.sequence }
+    this.mapData = {
+      map: makeMap(c.stage, c.theater),
+      stage: c.stage,
+      theater: c.theater,
+      sequence: c.sequence,
+    }
     const drawBrief = () => chart($('#briefChart'), 'brief', this.mapData)
     drawBrief()
     const setSeq = (value) => {
@@ -280,10 +322,12 @@ const app = {
       if (c.policy) c.policy.sequence = value
       this.mapData.sequence = value
       $('#sequence').value = value
+      this.store()
       drawBrief()
     }
     $('#climate').onchange = (e) => {
       c.climate = e.target.value
+      this.store()
     }
     $('#sequence').onchange = (e) => setSeq(e.target.value)
     $('#briefChart').onclick = (e) => {
@@ -310,10 +354,16 @@ const app = {
       '<b>正在建立战场通信</b><span>' +
       theaters[this.c.theater].name +
       '</span><i></i></main>'
-    setTimeout(() => {
+    setTimeout(async () => {
       try {
+        const b = new Battle(this, this.c, saved)
+        const label = $('.loading b')
+        await b.start(saved, (fraction) => {
+          label.textContent =
+            (report ? '正在还原战报' : '正在恢复战场') + '　' + Math.floor(fraction * 100) + '%'
+        })
         this.mode = 'battle'
-        this.b = new Battle(this, saved?.cfg || this.c, saved)
+        this.b = b
         if (this.b.s.result) this.finish(this.b)
         else {
           this.b.save()
@@ -429,6 +479,19 @@ const app = {
         s.resources[0].parts +
         '。',
     ]
+    if (this.c.operation) {
+      const h = this.next.history.at(-1)
+      notes.unshift(
+        h.progress +
+          '。' +
+          (this.next.finished
+            ? '这是最后一场。'
+            : (h.bonus ? '下场获得' + h.bonus + '。' : '保留剩余人员、库存和缴获。') +
+              '目前有 ' +
+              this.next.hospital +
+              ' 人休养。'),
+      )
+    }
     const highlights = logs.length ? table(logs) : '<p class="muted">该类别无记录</p>'
     game.innerHTML = `<main class="backdrop"><section class="room report">
    <header class="roomtop"><div class="row">${mark}<strong>战后复盘</strong>　<span class="muted">${theaters[this.c.theater].name}　/　控制 ${held} 处</span></div>
@@ -480,7 +543,7 @@ const app = {
       .join('')}</div>
     ${tab === 'main' ? '<div class="reportnotes">' + notes.map((n) => '<div>' + n + '</div>').join('') + '</div>' : ''}${highlights}</div>
    </div>
-   <footer class="briefbottom">${btn('summary', '战役总结', 'link')}${btn('retry', icon('reset') + '重新推演', 'ghost')}${btn('next', '选择下一战场' + icon('next'), 'primary')}</footer>
+   <footer class="briefbottom">${this.c.operation ? btn('roll', '人员名册', 'link') : btn('summary', '作战总结', 'link')}${btn('retry', icon('reset') + '重新推演', 'ghost')}${btn('next', (this.c.operation ? (this.next.finished ? '查看结局' : '返回战役地图') : '选择下一战场') + icon('next'), 'primary')}</footer>
    </section></main>`
     this.track()
   },
@@ -558,7 +621,7 @@ const app = {
         .join('') +
       '<div class="actions">' +
       btn('menu', '主菜单', 'ghost') +
-      btn('new', '新战役' + icon('next'), 'primary') +
+      btn('skirmish', '新自由局' + icon('next'), 'primary') +
       '</div></div></main>'
   },
   help() {
@@ -566,8 +629,9 @@ const app = {
       '指挥手册',
       `<div class="manual">
     ${btn('intro', '游戏介绍与兵种速查', 'sf-quick')}
+    <h3>归途行动　 /　四场单人战役</h3><p>从灰岭村落出发，选择河湾与采石场的先后顺序，末战在松岬编组站。每场有特定任务，也能靠常规夺控取胜。胜利得 2 分，部分成功得 1 分。四场战果至少 5 分且最后一场胜利，整场战役才获胜。失败可重试，也能带着损失继续推进。已后送人员休养一场，其他幸存伤员休养两场，阵亡者永久离队。整备时补充兵员可提前归队。</p>
     <h3>00　先看参谋</h3><p>默认由小队按任务自主行动。按 T 或手机点「参谋」查看风险和命令，点「小队指令」选职责和意图。地图支持拖线与点选。看「收发记录」可查延迟、拒绝原因并处理审批。调整封锁可直接点顶部据点。额外胜利目标、带宽、敌方强度和单机接管均在战前「对局设置」选择。还可给双方步兵选择行装。轻装能加快行进，护板可抵挡一次轻武器伤害的一部分，背囊队会在安全时向附近缺弹的友军分弹。</p>
-    <h3>现场指挥　点红方标记或按 V</h3><p>点机动在地面画路线，点压制或伏击从阵位拖向射向，点构筑拖画工事。掩护跃进需另点一队提供掩护，再画机动路线，两道命令分别传递。手机双指平移或缩放，电脑按住 Shift 拖动平移。右键点地预览机动，Enter 发送，退格撤点，Esc 取消。视界中青色为估算观察范围，金色为标称直射距离，橙色为遮挡。不会显示未探明的敌军。</p>
+    <h3>现场指挥　点红方标记或按 V</h3><p>选中步兵队点「跟拍」或按 Z，可看每位队员的动作与意图。拖动旋转，双指缩放，换人、换队均不会改令。按 Z 或 Esc 返回指挥。点机动在地面画路线，点压制或伏击从阵位拖向射向，点构筑拖画工事。掩护跃进需另点一队提供掩护，再画机动路线，两道命令分别传递。手机双指平移或缩放，电脑按住 Shift 拖动平移。右键点地预览机动，Enter 发送，退格撤点，Esc 取消。视界中青色为估算观察范围，金色为标称直射距离，橙色为遮挡。不会显示未探明的敌军。</p>
     <h3>01　部署与编组</h3><p>点击简报地图上的据点设为首攻目标，也可直接调整夺点顺序。选「推演部署」打开战术图，在推演地图点「框选」，拖框选取己方小队，选组后点击「编入」。上方统计徒步人员，车辆和中继单列。点选集结点，依次点图或拖动画线，再指定任务和目标。手机可双指缩放，战场中双指旋转。直接进入后按播放键，部队会自主行动。</p>
     <h3>02　节点任务</h3><p>三个节点同时开放。夺取依次需要清剿、排爆、恢复、警戒和接网。A 提供通信覆盖，B 用于就近补给，C 接应撤离和后送。接入更多节点会延伸覆盖并加速配送。敌军反击、设施受损或作业受阻会中断服务。9 分钟内完成三处接网、两处接网并封锁第三处，或至少一处接网并瓦解敌方作战分队，即可获胜。</p>
     <p>在主战场点顶部 A、B、C，可直接选择先攻、夺取、封锁、放弃或调派预备队，核对后点「下令」。简报或战中打开「节点指挥」设置优先顺序、学说、作业规程与预备队。封锁需要有弹药的警戒队到场并维持通信。放弃会停止值守并移出自动序列。选择安全作业须等工兵到场，选择就地抢通可让步兵慢速排障。战中重排需等通信确认。</p>
@@ -634,13 +698,47 @@ const app = {
       case 'staffReport':
         staffReport(this)
         break
+      case 'free':
       case 'continue':
-        this.resume()
-        break
-      case 'new':
-        if (this.save && this.save.kind !== 'done')
-          this.confirm('重新开始战役', '现有的战役进度会被新战役替换。', '开始新战役', () => this.restart())
+        this.slot = k === 'free' ? 'free' : 'campaign'
+        if (this.save) this.resume()
         else this.restart()
+        break
+      case 'skirmish':
+      case 'new': {
+        const slot = k === 'new' ? 'campaign' : 'free'
+        const go = () => {
+          this.slot = slot
+          this.restart()
+        }
+        if (this.slots[slot] && this.slots[slot].kind !== 'done') {
+          const name = slot === 'campaign' ? '归途行动' : '自由作战'
+          this.confirm(
+            '重新开始' + name,
+            '会替换当前的' + name + '存档。另一种模式的进度保留。',
+            '重新开始',
+            go,
+          )
+        } else go()
+        break
+      }
+      case 'stageBrief':
+        this.prepare()
+        break
+      case 'board':
+        this.hub()
+        break
+      case 'roll':
+        rollCall(this)
+        break
+      case 'sector':
+        if (this.c.theater !== p && setSector(this.c, p)) {
+          if (this.save.prep) {
+            setSector(this.save.prep, p)
+            this.toast('整备已保留，目标与天气按新战场重置')
+          }
+          this.hub()
+        }
         break
       case 'help':
       case 'fieldHelp':
@@ -694,6 +792,7 @@ const app = {
       }
       case 'theater':
       case 'scale':
+        if (k === 'theater' && this.draft.operation) break
         this.draft[k] = p
         this.brief()
         break
@@ -724,6 +823,7 @@ const app = {
           sequence: this.draft.sequence,
           climate: this.draft.climate,
           policy: this.draft.policy,
+          doctrine: this.draft.doctrine,
           redKit: this.draft.redKit,
           blueKit: this.draft.blueKit,
           redForce: this.draft.redForce,
@@ -738,8 +838,10 @@ const app = {
         break
       case 'planStart':
       case 'deploy': {
-        this.c = this.draft
-        if (this.c.history.length && this.c.doctrine !== this.save.c.doctrine) this.c.points--
+        const fee = Number(this.draft.history.length > 0 && this.draft.doctrine !== this.c.doctrine)
+        if (this.draft.points < fee) return this.toast('整备点不足，撤销部分整备或恢复原学说')
+        this.c = clone(this.draft)
+        this.c.points -= fee
         delete this.c.spent
         this.launch(undefined, false, k === 'planStart')
         break
@@ -762,6 +864,10 @@ const app = {
         break
       case 'next':
         this.c = this.next
+        if (this.c.operation) {
+          this.hub()
+          break
+        }
         this.save = { kind: 'brief', c: this.c }
         this.store()
         this.prepare()
@@ -850,7 +956,8 @@ document.addEventListener('keydown', (e) => {
   if (e.target.closest('input,select')) return
   if (app.b) app.b.key(e)
   else if (e.code === 'KeyI' && app.mode === 'report') app.action('inspect')
-  else if (e.code === 'Escape' && app.mode === 'brief') app.menu()
+  else if (e.code === 'Escape' && app.mode === 'brief' && app.c.operation) app.hub()
+  else if (e.code === 'Escape' && ['brief', 'campaign'].includes(app.mode)) app.menu()
 })
 document.addEventListener('keyup', (e) => {
   if (app.b) delete app.b.keys[e.code]

@@ -563,6 +563,11 @@ export class World {
     }
     if (this.lastVis !== s.tick) this.refreshContacts()
     if (this.fogPlane.visible !== (this.fog && this.shade) || s.t - this.lastMask >= 0.39) this.refreshMask()
+    const focusSpot = this.terrain.lens.value
+    if (this.followPerson) {
+      const p = this.followPerson
+      focusSpot.set(p.x, 0.88, p.z).applyMatrix4(this.camera.matrixWorldInverse).negate()
+    } else focusSpot.z = -1
     this.terrain.sync(s.craters, s.t)
     this.models.sync(
       s,

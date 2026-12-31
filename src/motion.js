@@ -28,6 +28,19 @@ function member(id, i, side) {
     holdHeight: roll(12),
     fold: roll(13),
     stepCarry: roll(14) * 0.065,
+    soreSide: roll(15) > 0.5 ? 1 : -1,
+    caution: roll(16),
+    limp: 0,
+    stagger: 0,
+    strafe: 0,
+    reverse: 0,
+    pivot: 0,
+    signal: 0,
+    freeArm: 0,
+    signalUntil: -1,
+    signalAfter: -1,
+    strain: 0,
+    breath: 2 * PI * roll(17),
     phase: roll(9),
     peek: 0,
     peekSide: 1,
@@ -110,18 +123,23 @@ function slot(sim, u, s, a, i, job) {
 
 // Lock a boot to its world contact until the other leg has taken the weight.
 // A step predicts the next support point from actual displacement, even while strafing.
-function steps(a, dt, vx, vz) {
+function footfall(a, dt, vx, vz) {
   const v = hypot(vx, vz)
-  const duration =
-    clamp((0.62 + 0.11 * a.run - 0.09 * a.stance) / (v + 0.26), 0.155, 0.38) / (a.carry ? 1.13 : 1) / a.pace
-  const forward = mix(0.115 + a.stance * 0.183, 0, a.walk)
+  const lateral = abs(a.strafe)
+  const cadence =
+    clamp((0.62 + 0.11 * a.run - 0.09 * a.stance - 0.16 * lateral - 0.09 * a.reverse) / (v + 0.26), 0.14, 0.38) /
+    (a.carry ? 1.13 : 1) / a.pace
+  const forward = mix(0.115 + a.stance * 0.183, 0.066 * lateral + 0.044 * a.reverse, a.walk)
+  const radius = 0.14 + a.stance * 0.047 + 0.105 * lateral + 0.026 * a.reverse
   let candidate = null,
     error = 0
   for (const f of a.feet) {
-    const dest = point(a, a.yaw, (0.14 + a.stance * 0.047) * f.sign, forward * f.sign)
+    const dest = point(a, a.yaw, radius * f.sign, forward * f.sign)
     if (f.x === undefined) Object.assign(f, dest, { lift: 0, pitch: 0, yaw: a.yaw })
     f.goal = dest
-    const d = dist(dest, f)
+    // Reset a heel on a sharp change of bearing even when the toes have
+    // barely moved. The torso can look farther than a planted knee turns.
+    const d = max(dist(dest, f), 0.24 * abs(angle(f.yaw, a.yaw)))
     if (d > error) {
       candidate = f
       error = d
@@ -129,7 +147,18 @@ function steps(a, dt, vx, vz) {
   }
   if (!a.swing && error > mix(0.124, 0.042, a.walk)) {
     const foot = a.feet[a.next]
-    const f = dist(foot, foot.goal) + 0.095 >= error ? foot : candidate
+    const outer = a.feet[a.strafe > 0 ? 1 : 0]
+    const toe = (outer.x - a.x) * cos(a.yaw) - (outer.z - a.z) * sin(a.yaw)
+    const f = lateral > 0.3 && toe * outer.sign < radius * 0.44
+      ? outer
+      : dist(foot, foot.goal) + 0.095 >= error ? foot : candidate
+    // Spend less time standing on the injured side, then prolong the
+    // sound leg's support phase. Back and side steps remain short.
+    const duration = min(
+      cadence * (1 + 0.27 * f.sign * a.soreSide * a.limp),
+      max(0.113, 0.29 / max(0.01, v * lateral)),
+      0.26 / max(0.01, abs(a.pivot)),
+    )
     a.next = f.sign > 0 ? 0 : 1
     a.swing = { f, x: f.x, z: f.z, yaw: f.yaw, t: a.stepCarry / duration, duration }
     a.stepCarry = 0
@@ -145,14 +174,18 @@ function steps(a, dt, vx, vz) {
       k = r * r * (3 - 2 * r)
     // Swing around the supporting leg. Finish the step into a planted
     // foot instead of chasing the target during the last part of contact.
-    const ahead = min((1.52 - r) * b.duration, 0.45 / max(0.01, v))
+    const ahead = min((1.52 - r) * b.duration, (0.45 - 0.18 * lateral) / max(0.01, v))
     const arc = sin(PI * r) * (0.047 + 0.03 * a.stance) * f.sign * a.walk
-    if (!b.lock || r < 0.68) b.lock = { x: f.goal.x + vx * ahead, z: f.goal.z + vz * ahead }
+    if (!b.lock || r < 0.68 || a.brake > 0.42) {
+      const lead = ahead * (1 - 0.68 * a.brake)
+      b.lock = { x: f.goal.x + vx * lead, z: f.goal.z + vz * lead }
+    }
     f.x = mix(b.x, b.lock.x, k) + cos(a.yaw) * arc
     f.z = mix(b.z, b.lock.z, k) - sin(a.yaw) * arc
     f.lift =
-      sin(PI * r) * (0.075 + 0.048 * a.walk + 0.089 * a.run - 0.03 * a.stance) * (1 + 0.19 * cos(PI * r))
-    f.pitch = sin(2 * PI * r) * (0.32 + 0.29 * a.run) * a.walk
+      sin(PI * r) * (0.075 + 0.048 * a.walk + 0.089 * a.run - 0.03 * a.stance) * (1 + 0.19 * cos(PI * r)) *
+      (1 - 0.31 * lateral - 0.16 * a.reverse) * (1 - (f.sign === a.soreSide ? 0.24 * a.limp : 0))
+    f.pitch = sin(2 * PI * r) * (0.32 + 0.29 * a.run) * a.walk * (1 - 0.68 * lateral - 1.65 * a.reverse)
     f.yaw = b.yaw + angle(b.yaw, a.yaw) * k
     a.phase = (r + (f.sign > 0 ? 1 : 0)) * 0.5
     if (r >= 1) {
@@ -160,13 +193,29 @@ function steps(a, dt, vx, vz) {
       a.swing = null
     }
   }
+}
+
+function steps(a, dt, vx, vz, x, z, yaw) {
+  // Subsample just the boot solver when the renderer skips several
+  // contacts, preserving the planted foot through a low-frame-rate pivot.
+  const endX = a.x, endZ = a.z, endYaw = a.yaw
+  const slices = clamp(Math.ceil(dt * 20), 1, 6)
+  for (let i = 1; i <= slices; i++) {
+    a.x = mix(x, endX, i / slices)
+    a.z = mix(z, endZ, i / slices)
+    a.yaw = mix(yaw, endYaw, i / slices)
+    footfall(a, dt / slices, vx, vz)
+  }
+  a.x = endX
+  a.z = endZ
+  a.yaw = endYaw
   for (const f of a.feet) {
     let dx = f.x - a.x,
       dz = f.z - a.z
     const k = min(1, (0.51 + 0.115 * a.run) / max(0.001, hypot(dx, dz)))
-    f.side = (cos(a.yaw) * dx - sin(a.yaw) * dz) * k
+    f.side = f.sign * max(0.066, f.sign * (cos(a.yaw) * dx - sin(a.yaw) * dz) * k)
     f.front = (sin(a.yaw) * dx + cos(a.yaw) * dz) * k
-    f.turn = clamp(angle(a.yaw, f.yaw), -0.55, 0.55)
+    f.turn = clamp(angle(a.yaw, f.yaw) + 0.21 * a.strafe * +(f.sign * a.strafe > 0), -0.55, 0.55)
   }
 }
 
@@ -191,7 +240,7 @@ function postureLayers(
   const standing = ready && !active && a.walk < 0.23
   const recoilAway = ready && (a.duck > 0.18 || id === 'hide' || mode === 'seek' || suppression > 0.53)
   const behindWall = inCover && a.wall && !a.over && !expose
-  const busy = mode === 'aim' || mode === 'fire' || mode === 'guard' || id === 'guard'
+  const busy = mode === 'aim' || mode === 'fire' || mode === 'guard' || id === 'guard' || mode === 'check' || mode === 'shift'
   const observer = lead && u.role === 'scout' && u.trade !== 'signaller'
   const binoculars =
     standing &&
@@ -209,7 +258,8 @@ function postureLayers(
   // support weapon. Stow the gun first when both hands are needed elsewhere.
   const tucked = clamp((0.59 + 0.32 * a.fold) * a.run + 0.22 * a.walk + 0.43 * +(id === 'rest'))
   const sling = ready && (u.role === 'mg' || u.role === 'sniper') ? 0.5 : 1
-  a.cradle = blend(a.cradle, ready ? tucked * sling : 0, 7 * a.pace, 12)
+  const coverMove = mode === 'shift' || mode === 'check' || id === 'reverse'
+  a.cradle = blend(a.cradle, ready && !coverMove ? tucked * sling : 0, 7 * a.pace, 12)
   const onKnee =
     (standing || a.shoot) &&
     !active &&
@@ -224,12 +274,12 @@ function postureLayers(
   a.plant = free && !a.shoot ? sin(PI * a.prone) ** 2 : 0
 }
 
-function animate(a, u, s, sim, dt, i, opponent, person) {
+function animate(a, u, s, sim, dt, i, opponent, person, visible) {
   const isNew = a.x === undefined
   const time = (a.clock += dt)
   const lead = i === 0
   const mode = person?.mode
-  const coveringAlone = mode === 'guard' || mode === 'aim' || mode === 'fire'
+  const coveringAlone = mode === 'guard' || mode === 'aim' || mode === 'fire' || mode === 'check' || mode === 'shift'
   const assigned = u.action?.id
   // A teammate's bound or duck must not pull a covering soldier out of
   // his firing position. Keep coordinated, two-hand work on the operator.
@@ -283,7 +333,7 @@ function animate(a, u, s, sim, dt, i, opponent, person) {
   }
   const aid = mode === 'aid' && !moving && !u.service && !u.carry && !handling
   const build = u.job === 'construct' && lead
-  a.workId = aid
+  a.workId = u.job === 'rope' && lead && !u.carry ? 'rope' : aid
     ? 'treat'
     : build
       ? ['trench', 'tunnel'].includes(u.constructKind)
@@ -291,13 +341,15 @@ function animate(a, u, s, sim, dt, i, opponent, person) {
         : 'construct'
       : id
   const pair = u.carry === 'stretcher' && i < 2
-  const prepare = u.job === 'load' && u.service?.mode === 'stretcher' && i < 2
+  const prepare = u.job === 'load' && u.service?.mode === 'stretcher' && u.n >= 2 && i < 2
+  a.litter = pair || prepare
+  a.litterHeight = s.litterHeight
   a.carry = lead || pair ? (u.carry === 'piggyback' ? 'back' : u.carry) : null
   a.job = !!(
     (lead || prepare || aid) &&
     !a.carry &&
     !servicing &&
-    (aid ||
+    (aid || u.job === 'rope' ||
       build ||
       (u.job && u.job !== 'carry' && u.work > 0 && id !== 'guard') ||
       ['inspect', 'repair', 'disarm', 'treat', 'setup', 'construct'].includes(id))
@@ -305,17 +357,35 @@ function animate(a, u, s, sim, dt, i, opponent, person) {
   if (a.job) {
     a.grip = 0
     a.motionId = null
-    a.progress = progress
+    a.progress = aid ? clamp((person.aidTime || 0) / 3.6) : clamp(u.work || progress)
+    if (u.service?.kind === 'wound' && lead && u.job === 'treat') a.workId = 'treat'
   }
   const free = !a.carry && !a.job && !servicing
   const active = moving && free
-  const shotAge = person
+  const sampleAge = person
     ? sim.t - (person.lastShot ?? -100)
     : sim.t - (u.lastShot ?? -100) - (lead ? 0 : a.delay)
+  // Simulation time advances in tenths. Advance visual pulses between
+  // updates so a single discharge can settle before the next burst.
+  a.interp = a.frameTick === sim.t ? min(0.099, a.interp + dt) : 0
+  a.frameTick = sim.t
+  const shotAge = sampleAge + a.interp
+  if (hands && !striking && u.action?.duration > 0)
+    a.progress = clamp(a.progress + a.interp / u.action.duration)
   const alert = (person?.firing ?? u.firing) || shotAge < 1.25 || posture === 'fire'
   const contact = alert || suppression > 0.15 || (person ? !!person.targetId : u.seen?.length > 0)
+  const tracking = free && (mode === 'shift' || mode === 'check' ||
+    (mode === 'seek' && !!(person?.targetId || person?.memory)) || id === 'reverse')
   const pinned = !striking && (posture === 'crawl' || id === 'lowCrawl' || id === 'highCrawl')
   const weight = clamp((u.load || 0) * 0.7 + (person?.fatigue ?? u.fatigue ?? 0) * 0.5 + (a.carry ? 0.49 : 0))
+  // Damage, exhaustion and a recent hit feed separate layers. Chest
+  // breathing persists through a halt while the impact twitch dies away.
+  const injury = clamp((97 - (person?.hp ?? 100)) / 74)
+  a.limp = isNew ? injury : mix(a.limp, injury, ease(6, dt))
+  const strain = clamp(0.84 * (person?.fatigue ?? u.fatigue ?? 0) + 0.29 * suppression +
+    0.25 * a.limp + 0.32 * a.walk + 0.15 * weight)
+  a.strain = isNew ? strain : mix(a.strain, strain, ease(strain > a.strain ? 1.6 : 0.41, dt))
+  a.breath += dt * (1.76 + 0.69 * a.effort + 2.04 * a.strain)
   // Alternate the files. An exposed runner catches up while a partner checks a flank.
   const period = contact ? 4.6 : 6.5
   const cycle = (s.clock + (i * period) / max(2, u.n) + 0.32 * a.effort) % period
@@ -365,9 +435,10 @@ function animate(a, u, s, sim, dt, i, opponent, person) {
   }
   const seconds = contact ? 3.25 : 4.85
   const look = (s.clock + (i * seconds) / max(2, u.n) + a.readyAt * 0.091) % seconds
-  const flinch = clamp(
-    (0.43 - (sim.t - (person ? (person.lastHit ?? -99) : (u.lastHit ?? -99)) - a.delay * 0.4)) * 3,
-  )
+  const sinceHit = sim.t - (person ? (person.lastHit ?? -99) : (u.lastHit ?? -99))
+  const flinch = clamp((0.43 - (sinceHit - a.delay * 0.4)) * 3)
+  const impulse = free && sinceHit >= 0 && sinceHit < 0.23 && !pinned ? a.soreSide : 0
+  a.stagger = mix(a.stagger, impulse, ease(impulse ? 24 : 6, dt))
   const expose =
     inCover &&
     !flinch &&
@@ -394,10 +465,10 @@ function animate(a, u, s, sim, dt, i, opponent, person) {
     const p = point(u, face, 0, clamp(d * 0.5 - 0.62, -0.62, 0.52))
     if (clear(sim, u, p) && (isNew || clear(sim, a, p))) goal = p
   }
-  if (!pair && !prepare && lead && a.job && u.service?.kind === 'wound') {
-    const target = sim.casualties?.find((c) => c.id === u.assistId)
-    if (target) {
-      const p = point(target, u.yaw, 0, -0.54)
+  if (!pair && !prepare && u.job !== 'rope' && (aid || (lead && a.job && u.service?.kind === 'wound'))) {
+    const target = sim.casualties?.find((c) => c.id === (aid ? person.aidId : u.assistId))
+    if (target && !target.dead && target.carrierId == null && (!visible || visible(target))) {
+      const p = point(target, aid ? yaw : u.yaw, 0, -0.57)
       if (clear(sim, u, p) && (isNew || clear(sim, a, p))) goal = p
     }
   }
@@ -414,7 +485,7 @@ function animate(a, u, s, sim, dt, i, opponent, person) {
   const hold = pause && d < 1.85 && face == null
   const rate = hold ? 0 : min((a.carry ? 2.7 : 4.42) * a.pace, d * (person ? 12 : 7.2 - 6 * a.delay))
   a.speed = mix(a.speed, rate, ease(rate < a.speed ? 13 : 8, dt))
-  const k = pair ? 1 : min(1, (dt * a.speed) / max(d, 0.00001))
+  const k = pair || (prepare && u.work >= 0.45) ? 1 : min(1, (dt * a.speed) / max(d, 0.00001))
   const x = a.x,
     z = a.z
   a.x = mix(x, goal.x, k)
@@ -427,7 +498,7 @@ function animate(a, u, s, sim, dt, i, opponent, person) {
     ((a.crawlPhase ?? a.phase) + (hypot(dx, dz) * a.pace) / (id === 'highCrawl' ? 0.97 : 0.73)) % 1
   a.walk = mix(a.walk, flight, ease((v < 0.1 ? 8 : 11) * a.pace, dt))
   const running = clamp((v - 1.45) * 0.63)
-  const looking = free && !pinned && !alert
+  const looking = free && !pinned && !alert && !tracking && !person?.targetId
   // Look first, follow with the shoulders. Stagger checks and recovery
   // across individuals, also when the simulation supplies personal orders.
   const cycleLook = (time * (0.79 + 0.49 * a.ready)) % 5.2
@@ -436,7 +507,20 @@ function animate(a, u, s, sim, dt, i, opponent, person) {
   const scan = looking
     ? sin(time * (0.69 + a.effort * 0.19)) * 0.67 + 0.21 * sin(1.71 * time) + glance * 0.97
     : 0
-  const accel = clamp((v - (a.velocity ?? v)) / max(0.01, dt), -6, 6)
+  // Use a change in *simulation* velocity for braking and anticipation.
+  // The visual root catches up between fixed ticks. Taking its derivative
+  // caused a repeatable braking pulse every tenth of a second at 30 Hz.
+  if (person && !pair && !prepare && a.goalAt !== sim.t) {
+    const elapsed = sim.t - a.goalAt
+    a.requestedSpeed = elapsed > 0 && elapsed < 0.95 ?
+      min(4.8, hypot(goal.x - a.goalX, goal.z - a.goalZ) / elapsed) : v
+    a.goalAt = sim.t
+    a.goalX = goal.x
+    a.goalZ = goal.z
+  }
+  const momentum = mix(a.momentum || 0, person && !pair && !prepare ? a.requestedSpeed ?? v : v, ease(8.6, dt))
+  const accel = clamp((momentum - (a.momentum ?? momentum)) / max(0.01, dt), -6, 6)
+  a.momentum = momentum
   a.velocity = v
   a.drive = mix(a.drive || 0, accel / 6, ease(5.4, dt))
   a.brake = mix(a.brake || 0, max(0, -accel) / 6, ease(accel < 0 ? 14 : 5, dt))
@@ -450,7 +534,7 @@ function animate(a, u, s, sim, dt, i, opponent, person) {
   const covering =
     free &&
     (handling ||
-      coveringAlone ||
+      coveringAlone || tracking ||
       ['guard', 'slice', 'reverse'].includes(id) ||
       (!person && ['cover', 'guard'].includes(u.drill?.mode)))
   const burst = u.lastBurst === 'long' ? 5 : u.lastBurst === 'short' ? 3 : 1
@@ -474,34 +558,46 @@ function animate(a, u, s, sim, dt, i, opponent, person) {
   const spike = shotAge - 0.086 * clamp(Math.floor(shotAge / 0.086), 0, burst - 1)
   const recoil = a.shoot ? Math.exp(-max(0, spike - 0.04) * 19) : 0
   a.recoil = mix(a.recoil, recoil, ease(31, dt))
-  const steer = yaw + (guard && !person ? a.sector : 0) + (coveringAlone ? 0 : scan * (guard ? 0.215 : 0.064))
+  const steer = yaw + (guard && !person ? a.sector : 0) + (coveringAlone || tracking ? 0 : scan * (guard ? 0.215 : 0.064))
   const travel = v > 0.17 ? atan2(dx, dz) : steer
   let facing = travel + angle(travel, steer) * (alert ? 0.85 : guard ? 0.78 : 1 - a.walk)
+  // Keep the shoulders and sight line on the last *observed* bearing.
+  // The pelvis can crab a little toward travel without spinning around
+  // when the soldier backs away. No lookup of a hidden opponent here.
+  const sighted = tracking || (free && (a.shoot || (alert && mode !== 'bound') || mode === 'aim'))
+  if (sighted) facing = steer + sin(travel - steer) * 0.39 * a.walk * (1 - a.prone)
   if (hands === 'handoff') {
     const peer = sim.units?.find((v) => v.id === (u.handoff?.targetId ?? u.receiving) && v.side === u.side)
     if (peer) facing = atan2(peer.x - a.x, peer.z - a.z)
   } else if (striking) facing = face ?? u.yaw ?? 0
-  else if (build) facing = u.yaw ?? yaw
-  else if (id === 'reverse' && free) facing = steer
-  else if (id === 'slice' && free) facing += edge * 0.52
-  else if (pair) facing = s.yaw
-  else if (prepare) facing = s.yaw + (lead && u.work < 0.61 ? PI : 0)
+  else if (pair || prepare) facing = s.yaw
+  else if (build || (a.job && lead && u.service?.kind === 'wound')) facing = u.yaw ?? yaw
+  else if (id === 'slice' && free && !sighted) facing += edge * 0.52
   const turn = angle(a.yaw, facing)
+  const prevYaw = a.yaw
   const omega = striking ? 8 : 3.8 + 2.4 * a.pace - 1.6 * weight
   a.yaw +=
-    isNew || pair ? turn : clamp(turn * ease(striking ? 12 : 8.3 - a.delay * 10, dt), -omega * dt, omega * dt)
+    isNew || pair || (prepare && u.work >= 0.45) ? turn : clamp(turn * ease(striking ? 12 : 8.3 - a.delay * 10, dt), -omega * dt, omega * dt)
+  a.pivot = mix(a.pivot, clamp((a.yaw - prevYaw) / max(0.01, dt * 4), -1, 1), ease(12, dt))
+  const heading = travel - a.yaw
+  const stride = flight * +(free && !pinned)
+  a.strafe = mix(a.strafe, sin(heading) * stride, ease(13, dt))
+  a.reverse = mix(a.reverse, max(0, -cos(heading)) * stride, ease(13, dt))
+  const leading = sighted ? clamp(angle(a.yaw, steer), -0.92, 0.92) : 0
   a.gaze = mix(
     a.gaze,
-    clamp(scan * (guard ? 0.48 : 0.31) + a.look * 0.14 + turn * 0.45 + a.peek * 0.26, -0.66, 0.66),
+    clamp(scan * (guard ? 0.48 : 0.31) + a.look * 0.14 + (sighted ? leading - a.twist : turn * 0.45) + a.peek * 0.26, -0.66, 0.66),
     ease(8, dt),
   )
   a.twist = mix(
     a.twist,
-    free ? clamp(turn * 0.53 + scan * 0.13 + a.peek * 0.21, -0.44, 0.44) : 0,
-    ease(10, dt),
+    free ? clamp(sighted ? leading : turn * 0.53 + scan * 0.13 + a.peek * 0.21, -0.63, 0.63) : 0,
+    ease(sighted ? 22 : 10, dt),
   )
   a.lean = mix(a.lean, clamp(turn * 0.16, -0.155, 0.155) * a.walk, ease(7, dt))
-  let stance = a.job
+  let stance = a.litter
+    ? 0.06 + 0.94 * (1 - a.litterHeight)
+    : a.job
     ? 1
     : a.carry
       ? 0.06
@@ -518,26 +614,51 @@ function animate(a, u, s, sim, dt, i, opponent, person) {
   if (a.shoot && !pinned) stance = max(stance, 0.16 + a.effort * 0.46)
   if (id === 'bound' && free) stance = 0.17
   if (inCover) stance = mix(max(stance, 0.73 + 0.19 * a.ready), 0.145, a.lift)
+  if (free && !pinned && !striking) stance = clamp(stance + 0.17 * a.limp + 0.14 * abs(a.strafe) + 0.1 * a.reverse)
   if (free && !pinned) stance = clamp(stance + 0.5 * a.duck)
-  a.stance = isNew ? stance : mix(a.stance, stance, ease(7.5 - 9 * a.delay, dt))
+  a.stance = isNew ? stance : mix(a.stance, stance, ease(a.litter ? 18 : 7.5 - 9 * a.delay, dt))
   const high = +(id === 'highCrawl' && free)
   a.high = isNew ? high : mix(a.high, high, ease(6, dt))
   a.prone = isNew ? +(pinned && free) : mix(a.prone, +(pinned && free), ease(5.5 - 6 * a.delay, dt))
-  a.run = mix(a.run || 0, id === 'bound' ? 1 : id === 'reverse' ? 0 : running, ease(6, dt))
+  const run = id === 'bound' ? max(running, 0.84 * a.walk) : running
+  a.run = mix(a.run || 0, run * (1 - a.reverse) * (1 - 0.74 * abs(a.strafe)), ease(6, dt))
   a.weight = weight
-  a.bob = pair ? s.bob : 0
+  a.bob = a.litter ? s.bob : 0
   a.vx = mix(a.vx || 0, dt ? dx / dt : 0, ease(17, dt))
   a.vz = mix(a.vz || 0, dt ? dz / dt : 0, ease(17, dt))
-  steps(a, dt, a.vx, a.vz)
+  steps(a, dt, a.vx, a.vz, x, z, prevYaw)
   const sideLoad = sin(2 * PI * a.phase) * a.walk
   a.support = mix(a.support || 0, sideLoad, ease(17, dt))
   a.shoulder = mix(a.shoulder || 0, cos(2 * PI * a.phase) * a.walk, ease(13, dt))
   a.settle = mix(a.settle || 0, (a.stance - (a.prevLow ?? a.stance)) / max(dt, 0.01), ease(9, dt))
   a.prevLow = a.stance
   postureLayers(a, u, dt, isNew, free, lead, active, pinned, inCover, expose, suppression, mode, id)
+  // A few unencumbered runners let the forward hand swing with the
+  // opposite leg. They return it to the weapon before taking aim.
+  const sprint = active && !pinned && !tracking && !contact && !covering && !a.grip &&
+    !['mg','at','mortar','fpv','sniper'].includes(u.role) && a.caution < 0.59 &&
+    a.limp < 0.31 && weight < 0.65 && a.stance < 0.44
+  const release = sprint ? clamp((a.run - 0.37) * 2.2) * a.walk : 0
+  a.freeArm = a.shoot || !free ? 0 : mix(a.freeArm, release, ease(release ? 6 : 19, dt))
+  if(a.freeArm < 0.005) a.freeArm = 0
+  // A single, brief hand-off on taking over guard. The hand returns
+  // directly to the fore-end on firing or taking incoming fire.
+  const canWave = free && mode === 'guard' && person?.partnerId && !alert && suppression < 0.24 &&
+    !pinned && !a.wall && !moving && !a.grip && !a.shoot && !flinch && a.glass < 0.02 &&
+    !['fpv','mortar'].includes(u.role)
+  if (canWave && (a.lastMode !== mode || a.partnerId !== person.partnerId) && time > a.signalAfter) {
+    a.signalUntil = time + 0.74
+    a.signalAfter = time + 6 + a.caution * 3
+  }
+  if (!canWave) a.signalUntil = -1
+  const wave = clamp((a.signalUntil - time) * 6) * clamp((time + 0.74 - a.signalUntil) * 5)
+  a.signal = wave ? wave : a.shoot || !free ? 0 : mix(a.signal, 0, ease(21, dt))
+  if (a.signal < 0.005) a.signal = 0
+  a.lastMode = mode
+  a.partnerId = person?.partnerId
 }
 
-export function poseSquad(cache, sim, u, dt, opponent) {
+export function poseSquad(cache, sim, u, dt, opponent, loading, visible) {
   let s = cache.get(u.id)
   const reset = !s || sim.t < s.stamp || sim.t - s.stamp > 0.95 || dist(u, s.trail[0]) > 5
   if (reset) {
@@ -559,8 +680,9 @@ export function poseSquad(cache, sim, u, dt, opponent) {
   record(s, u)
   s.clock += dt
   s.depart = u.moving ? s.depart + dt : 0
-  s.x = mix(s.x, u.x, ease(10, dt))
-  s.z = mix(s.z, u.z, ease(10, dt))
+  const anchor = loading || u
+  s.x = mix(s.x, anchor.x, reset ? 1 : ease(loading ? 14 : 10, dt))
+  s.z = mix(s.z, anchor.z, reset ? 1 : ease(loading ? 14 : 10, dt))
   s.yaw += clamp(angle(s.yaw, s.heading) * ease(5, dt), -dt * 1.94, dt * 1.94)
   // Swing the stretcher along the clear side of a bend. The two handles
   // stay on a single rigid axis, including the approach during loading.
@@ -581,6 +703,9 @@ export function poseSquad(cache, sim, u, dt, opponent) {
     }
   }
   s.bob = u.moving ? sin(s.clock * 13) * 0.023 : 0
+  const raise = u.carry === 'stretcher' ? (u.job === 'recover' ? 1 - clamp(((u.work || 0) - 0.12) / 0.83) : 1)
+    : clamp(((u.work || 0) - 0.52) / 0.43)
+  s.litterHeight = raise * raise * (3 - 2 * raise)
   if (u.members?.length) {
     // Compact the draw list without reassigning gait, foot contacts or recoil
     // when a casualty leaves a hole in the middle of the original formation.
@@ -598,7 +723,7 @@ export function poseSquad(cache, sim, u, dt, opponent) {
         s.byId.set(m.id, a)
       }
       s.members[i] = a
-      animate(a, u, s, sim, dt, i++, opponent, m)
+      animate(a, u, s, sim, dt, i++, opponent, m, visible)
     }
     s.members.length = i
     return s.members
@@ -606,7 +731,7 @@ export function poseSquad(cache, sim, u, dt, opponent) {
   s.members.length = u.n
   for (let i = 0; i < u.n; i++) {
     const a = (s.members[i] ??= member(u.id, i, seed(u.id) > 0.5 ? 1 : -1))
-    animate(a, u, s, sim, dt, i, opponent)
+    animate(a, u, s, sim, dt, i, opponent, null, visible)
   }
   return s.members
 }

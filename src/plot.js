@@ -60,6 +60,20 @@ export function plot(b) {
   c.clearRect(0, 0, W, H)
   b.hits = []
   if (b.hide) return
+  if (b.watch) {
+    const actor = w.followPerson
+    if (actor) {
+      const p = pr(actor),
+        radius = Math.min(52, w.ppm * 0.4)
+      c.beginPath()
+      c.ellipse(p.x, p.y, radius, radius * Math.sin(w.pitch), 0, 0.25, Math.PI - 0.25)
+      c.strokeStyle = '#ffe8a8bc'
+      c.lineWidth = 2.1
+      c.setLineDash([])
+      c.stroke()
+    }
+    return
+  }
   b.deck?.draw()
   function line(pts, col, width = 1, dash = [], fill) {
     c.lineWidth = width

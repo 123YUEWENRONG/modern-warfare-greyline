@@ -1,3 +1,4 @@
+import { trackBed, wagon } from './yard.js'
 import * as T from 'three'
 import { pitFloor, quarryFeature, rim } from './quarryArt.js'
 import { industrial, apron, structure, wharf, buildChannel, apronGeometry } from './harbor.js'
@@ -199,6 +200,7 @@ function paintMap(map, low) {
       }
       c.restore()
     }
+  if (map.rails) trackBed(map, rect, line, R)
   function tracks(x, z, X, Z, broad) {
     let dx = X - x,
       dz = Z - z,
@@ -690,6 +692,7 @@ function cottageLOD(g, o, R) {
   g.box(x + w * chimney, h + 2.51, z, 0.96, 0.18, 0.83, 0x332e29)
 }
 function fort(g, o, R, low) {
+  if (o.kind === 'wagon') return wagon(g, o, low)
   if (quarryFeature(g, o, R, low)) return
   if (industrial(o)) return structure(g, o, R, low)
   if (o.kind === 'house' && o.x > 26 && o.x < 35) return depot(g, o, low)
@@ -843,6 +846,11 @@ function landscaping(g, cards, map, paint, R, low) {
         !map.roads.some((o) => abs(o.x - tx) < o.w / 2 + 2 && abs(o.z - tz) < o.d / 2 + 2)
       )
         tree(tx, tz, R(2.8, 6.8), R() < 0.4)
+    }
+    if (map.rails) {
+      for (let i = 0; i < 24; i++)
+        tree(R(16, 100) * s, R(74, 86) * (i % 2 ? 1 : -1), R(3, 6), R() < 0.32, true)
+      continue
     }
     if (pit) {
       // Windbreaks remain only around the old workshops, away from the active cuts.
@@ -1082,6 +1090,27 @@ export function buildTerrain(scene, map, quality = 1) {
     side: T.DoubleSide,
     alphaTest: 0.34,
   })
+  // The observer lens can be behind a tree or a roof. Only fade scenery
+  // closer than the tracked ally, in a narrow aperture around that ally.
+  // LOS, fog and the ordinary culling of enemy rigs are unchanged.
+  const lens = { value: new T.Vector3(0, 0, -1) }
+  for (const material of [matter, foliage]) {
+    material.onBeforeCompile = (shader) => {
+      shader.uniforms.watchLens = lens
+      shader.fragmentShader =
+        'uniform vec3 watchLens;\n' +
+        shader.fragmentShader.replace(
+          '#include <alphatest_fragment>',
+          `#include <alphatest_fragment>
+        if (watchLens.z > vViewPosition.z + 0.6) {
+          vec2 screenDist = (watchLens.xy - vViewPosition.xy)*vec2(.83,1.);
+          float fade = 1.0 - smoothstep(1.0, 2.7, length(screenDist));
+          float dotMask = fract(dot(floor(gl_FragCoord.xy), vec2(.75487766,.56984029)));
+          if (dotMask < fade) discard;
+        }`,
+        )
+    }
+  }
   {
     const g = new Batch(),
       cards = new Batch()
@@ -1089,7 +1118,7 @@ export function buildTerrain(scene, map, quality = 1) {
     traces(g, map, P, R, low)
     if (river) wharf(g, map, P, low)
     else if (pit) rim(g, R, low)
-    else roadFurniture(g, P, R)
+    else if (!map.rails) roadFurniture(g, P, R)
     g.create(root, matter, false)
     cards.create(root, foliage, false)
   }
@@ -1220,5 +1249,5 @@ export function buildTerrain(scene, map, quality = 1) {
     })
   }
   sync()
-  return { root, sync, dispose }
+  return { root, sync, dispose, lens }
 }

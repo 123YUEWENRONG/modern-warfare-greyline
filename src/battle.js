@@ -1,3 +1,4 @@
+import { observerBar, statusLine, toggleWatch, watchFrame } from './observer.js'
 import { siteBar, sitePlan } from './siteOrders.js'
 import { FieldDeck, kitText } from './fieldDeck.js'
 import { width as mapWidth, depth as mapDepth, halfX as edgeX, halfZ as edgeZ } from './frontier.js'
@@ -120,11 +121,15 @@ export class Battle {
     this.ack = 0
     this.history = []
     this.remember()
+  }
+  async start(restore, progress) {
+    const { s, app } = this
     if (restore) {
       this.foff = restore.foff
       this.commandLog = restore.log
       this.played = restore.tick > 0
-      let i = 0
+      let i = 0,
+        slice = performance.now()
       for (; s.tick <= restore.tick && !s.result; ) {
         while (this.commandLog[i]?.tick === s.tick) {
           let entry = this.commandLog[i++]
@@ -137,6 +142,11 @@ export class Battle {
         s.step()
         this.remember()
         s.effects.length = 0
+        if (performance.now() - slice >= 62) {
+          progress(s.tick / restore.tick)
+          await new Promise((resolve) => setTimeout(resolve, 0))
+          slice = performance.now()
+        }
       }
       this.ack = s.logs.length
       this.startAlerts = new Set(restore.alerts || [])
@@ -153,6 +163,7 @@ export class Battle {
    <div class="speedbar"></div>
    <div class="cluster topbuttons"><span id="strength" title="我方可行动的徒步人员，不含车辆和指挥所"></span><span id="network"></span><span id="fogslot"></span>${btn('inspect', icon('pulse', 17) + '<span>动作</span>', 'ax-header', '动作诊断 · I')}${ib('fieldHelp', 'book', '指挥手册 · H')}${ib('options', 'menu', '暂停菜单 · Esc')}</div>
   </header>
+  ${observerBar()}
   <section id="orders" class="panel"></section>
   <div class="leftbottom"><div id="rlog" class="panel"></div></div>
   <section id="info" class="panel"></section>
@@ -296,6 +307,10 @@ export class Battle {
       w = this.world
     el.onwheel = (e) => {
       e.preventDefault()
+      if (this.watch) {
+        w.zoom = clamp(w.zoom * Math.exp(e.deltaY * 0.0015), 7, 24)
+        return
+      }
       w.wheel(Math.exp(clamp(e.deltaY, -150, 150) * 0.0017), e.clientX, e.clientY)
     }
     el.oncontextmenu = (e) => e.preventDefault()
@@ -333,10 +348,11 @@ export class Battle {
         if (touches.size >= 2) {
           const d = td()
           if (d.d > 10 && lastDist.d > 10) {
-            w.pan(lastDist.x - d.x, lastDist.y - d.y)
+            if (!this.watch) w.pan(lastDist.x - d.x, lastDist.y - d.y)
             const turn = d.angle - lastDist.angle
             w.angle += Math.atan2(Math.sin(turn), Math.cos(turn))
-            w.wheel(lastDist.d / d.d, d.x, d.y)
+            if (this.watch) w.zoom = clamp((w.zoom * lastDist.d) / d.d, 7, 24)
+            else w.wheel(lastDist.d / d.d, d.x, d.y)
           }
           lastDist = d
           drag = true
@@ -350,7 +366,7 @@ export class Battle {
             down = this.pointer
             return
           }
-          if (e.buttons === 2) {
+          if (e.buttons === 2 || this.watch) {
             w.opening = false
             w.angle += dx * 0.006
           } else w.pan(dx, dy)
@@ -370,6 +386,11 @@ export class Battle {
       touches.delete(e.pointerId)
       if (touches.size) {
         down = [...touches.values()][0]
+        return
+      }
+      if (this.watch) {
+        down = null
+        drag = false
         return
       }
       if (drag && down && this.deck.stroke?.length > 1) {
@@ -634,6 +655,7 @@ export class Battle {
       }
     }
     setHTML($('#elapsed'), clock(t))
+    statusLine(this)
     const b = s.staff[0],
       direct = s.units[b.direct - 1]
     if ($('#sf-budget'))
@@ -929,6 +951,7 @@ export class Battle {
       return
     }
     const motion = Object.keys(this.keys).length ? this.keys : null
+    if (this.watch) watchFrame(this, wall)
     this.world.draw(s.t - before, wall, motion, this.paused ? s.t - before : wall * this.rate)
     if (this.time > this.nextHud) {
       this.hud()
@@ -938,6 +961,11 @@ export class Battle {
   }
   key(e) {
     if (e.repeat) return
+    if (this.watch && ['KeyW', 'KeyA', 'KeyS', 'KeyD'].includes(e.code)) return
+    if (e.code === 'KeyZ' || (e.code === 'Escape' && this.watch)) {
+      this.act('watch')
+      return
+    }
     if (this.deck.active && e.code === 'Enter') {
       e.preventDefault()
       this.deck.act('send')
@@ -991,6 +1019,11 @@ export class Battle {
     const w = this.world,
       s = this.s
     this.nextHud = -1
+    if (['watch', 'watchStep', 'watchUnit'].includes(key)) {
+      toggleWatch(this, key)
+      return
+    }
+    if (this.watch && !['rate', 'pause', 'fog', 'hide'].includes(key)) toggleWatch(this, 'watch')
     if (key === 'site' && this.site) {
       const { code, act } = this.site
       if (param === 'close') this.act('clear')

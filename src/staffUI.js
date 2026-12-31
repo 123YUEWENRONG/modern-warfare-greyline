@@ -1,3 +1,4 @@
+import { sectors, taskProgress } from './operation.js'
 import { kits } from './kit.js'
 import { faction, corps, trades } from './formations.js'
 import { width as mapWidth, depth as mapDepth, halfX as edgeX, halfZ as edgeZ } from './frontier.js'
@@ -126,8 +127,10 @@ export function scenarioMenu(app) {
           hard: '对方满编，更快响应战况。发现无线电活动集中时可能干扰通信。禁用接管。',
         }[cfg.difficulty],
       ) +
-      pick('mission', '附加胜利目标', list(missions), cfg.mission) +
-      p(missions[cfg.mission][1] + (cfg.mission === 'normal' ? '' : ' 仍可按自由夺控条件取胜。')) +
+      (c.operation
+        ? p('本场任务　' + sectors[c.theater].objective + ' 也可按自由夺控条件取胜。')
+        : pick('mission', '附加胜利目标', list(missions), cfg.mission) +
+          p(missions[cfg.mission][1] + (cfg.mission === 'normal' ? '' : ' 仍可按自由夺控条件取胜。'))) +
       pick('budget', '双方指挥预算', list(budgets), cfg.budget) +
       p(
         '注意力 ' +
@@ -180,13 +183,17 @@ export function introduction(app) {
       p(
         '你指挥一支混合部队。每张地图是一关，守军全部在场。可以直接开始并观察，也可以按空格暂停，改完计划再继续。',
       ) +
+      heading('归途行动 · 四场战役') +
+      p(
+        '先打通灰岭，再选择先去河湾还是采石场。前者可带来弹药和燃料，后者能补充药品和整备点。最后前往松岬编组站。每场胜利 2 分，部分成功 1 分，末战获胜且总分达到 5 分就能通关。自由作战可任选地图，两种模式独立保存。',
+      ) +
       '<ol><li><b>选方向</b>　战前打开「节点指挥」。缺通信先争 A，补给线太长先争 B，伤员多就保 C。点位需清剿、排爆、恢复、警戒和接网。三处联网，或两处联网并有效封锁另一处，或一处联网并瓦解敌军即可获胜。</li>' +
       '<li><b>分配兵力</b>　「推演」可以框选编组、画路线、设置出发时间或修工事。红色为我方，蓝色为已发现的敌军，橙色为目标。敌军位置会随视野和报告过期而丢失。</li>' +
       '<li><b>判断是否介入</b>　按 T 或点「参谋」。优先看风险和代价。普通任务交给分队自主执行。需要纠偏时，选「小队指令」和兵种，在图上点选或画线，检查代价再发送。时钟恢复后才会传令。</li>' +
       '<li><b>复核</b>　每隔约 40 秒查看保障条。态势板能追查指令为何延迟。战报点「指挥复盘」比较改令前后的记录。按 I 或打开通信中的动作诊断可查看单兵。</li></ol>' +
       '<details open><summary>现场指挥 · 不必离开战场</summary>' +
       p(
-        '点红方标记或按 V 选队。点「机动」直接在地面画路线，「压制」从阵位拖向射向。「掩护跃进」再点另一队担任掩护，画出机动路线。两令独立传递。视界图的青色代表观察，金色代表直射，橙色表示遮挡。点「构筑」能就地画工事。',
+        '点红方标记或按 V 选队。点「机动」直接在地面画路线，「压制」从阵位拖向射向。「掩护跃进」再点另一队担任掩护，画出机动路线。两令独立传递。视界图的青色代表观察，金色代表直射，橙色表示遮挡。点「构筑」能就地画工事。点「跟拍」或按 Z 看单兵近景，拖动旋转镜头，切换队员即可看到各人的理由。按 Z 或 Esc 返回。',
       ) +
       '</details>' +
       '<details open><summary>阵营、兵种与强攻风险</summary>' +
@@ -388,7 +395,7 @@ function cards(s) {
   return (
     '<div class="sf-col">' +
     heading('当前目标', scenarioName(s.scenario)) +
-    p(missions[target][1]) +
+    (s.operation ? p(sectors[s.theater].objective + '　' + taskProgress(s)) : p(missions[target][1])) +
     p(
       '计划顺序　' +
         [...s.network[0].policy.sequence]
@@ -396,7 +403,7 @@ function cards(s) {
           .join(' → '),
       'sf-choice',
     ) +
-    (target === 'normal'
+    (s.operation || target === 'normal'
       ? ''
       : p(
           {

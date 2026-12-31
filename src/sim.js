@@ -1,3 +1,4 @@
+import { register, markProgress } from './operation.js'
 import { issueKit, updateHandoffs, stopHandoff, returnPacks } from './kit.js'
 import { faction, sections, equip, knowsRange, grenadier, crossingRisk } from './formations.js'
 import { explanation, updateReadings } from './initiative.js'
@@ -228,6 +229,10 @@ export class Sim {
     sequence = 'ABC',
     policy = null,
     climate = 'mixed',
+    operation = false,
+    roll = [],
+    serial = 0,
+    baseSeed = 337,
     stage = 0,
     seed = 123,
     doctrine = 'maneuver',
@@ -240,6 +245,7 @@ export class Sim {
     hqHealth = 1,
     morale = 0.9,
   } = {}) {
+    this.operation = operation
     this.forces = [redForce, blueForce]
     this.packs = redKit === 'ammo' || blueKit === 'ammo'
     this.seed = seed >>> 0
@@ -433,6 +439,7 @@ export class Sim {
     this.network[1].policy.sop = 'field'
     this.plans = initSide((s) => defaultPlan(this, s))
     for (const s of [0, 1]) this.applyPlan(this.plans[s], s, true)
+    if (operation) register(this, roll, serial, baseSeed)
     initAtoms(this)
     initTraces(this)
     setPolicy(this, 0, this.network[0].policy, true)
@@ -1165,6 +1172,7 @@ export class Sim {
     }
     if (u.handoff || u.receiving) stopHandoff(this, u, '交接时中弹')
     const casualty = memberHit(this, u, damage, attacker, smallArms)
+    if (casualty?.protected) return
     u.hp = casualty ? casualty.hp : u.hp - damage
     u.lastHit = this.t
     u.morale = clamp(u.morale - B.morale.hit * 0.01)
@@ -2224,7 +2232,7 @@ export class Sim {
           (u.training < 0.8 ? 0.85 : 1) *
           (u.role === 'apc' && u.hp < 48 ? 0.65 : 1) *
           (u.role === 'apc' && u.fuel < 0.25 ? 0.5 : 1)
-        this.nav.move(u, destination, speed * factor, dt)
+        this.nav.move(u, destination, speed * factor * (u.filePace ?? 1), dt)
       }
       u.posture = selectPosture({
         evading: u.suppression > 0.83,
@@ -2284,7 +2292,7 @@ export class Sim {
     const eliminated = !this.units.some((u) => u.side && active(u))
     const linked = this.network[0].online.length
     const cut = linked === 2 && this.objectives.some((o) => !o.taken && o.blocked)
-    const extra = missionWin(this)
+    const extra = markProgress(this) || missionWin(this)
     const clear = !!extra || linked === 3 || cut || (eliminated && linked >= 1)
     if (forced || clear || defeated || this.t >= this.limit) {
       const win = !forced && clear

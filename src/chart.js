@@ -857,7 +857,7 @@ function drawReport(c, sim, data) {
     const ly = y + (y > H / 2 ? 36 : -36)
     diamond(x, y, 10, paper, color, 1.5)
     text(code, x, y + 0.5, color, 11, 700, 'center', null, true)
-    const details = [state.label, state.status].filter(Boolean).join(' · ')
+    const details = [...new Set([state.label, state.status].filter(Boolean))].join(' · ')
     if (details) {
       const w = 18 + name.length * 12 + details.length * 11
       box(x - w / 2, ly - 9, w, 18, paper + 'ed', color + '90')

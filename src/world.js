@@ -1,3 +1,4 @@
+import { renderProgram } from './forceFireArt.js'
 import { halfX as edgeX, halfZ as edgeZ } from './frontier.js'
 import { buildWorks } from './worksView.js'
 import * as T from 'three'
@@ -220,6 +221,7 @@ export class World {
   }
   visible = (u) =>
     !!u &&
+    !u.staging &&
     (!this.fog ||
       (u.side === 0 &&
         (u.towedBy == null || this.near.some((a) => a.id === u.towedBy)) &&
@@ -420,6 +422,12 @@ export class World {
               .sort((a, b) => dist(a, e) - dist(b, e))[0]
           : null)
     this.cue = shooter || (side === 1 || k === 'explosion' ? e : null)
+    if (e.program && e.flight) {
+      if (!this.fog || !this.cue || this.visibleCue(this.cue))
+        this.sound.event(e, clamp((v.x / this.w) * 2 - 1, -1, 1), dist(this.focus, e))
+      renderProgram(this, e)
+      return
+    }
     if (this.fog && this.cue && !this.visibleCue(this.cue)) return
     if (k === 'act') {
       // The action cue belongs to friendly equipment. Enemy action noises
@@ -626,13 +634,14 @@ export class World {
     for (let i = this.particles.length - 1; i >= 0; i--) {
       let p = this.particles[i]
       p.age += dt
-      if (p.age > p.life || (this.fog && p.cue && !this.visibleCue(p.cue))) {
+      if (p.strike?.failed || p.age > p.life || (this.fog && p.cue && !this.visibleCue(p.cue))) {
         this.scene.remove(p.obj)
-        p.obj.material.dispose()
+        if (p.strike) p.obj.userData.release()
+        else p.obj.material.dispose()
         this.particles.splice(i, 1)
       } else {
         p.update(p.obj, p.age / p.life, dt)
-        if (p.flight) p.obj.visible = !this.fog || this.inSight(p.obj.position, 1.2)
+        if (p.flight) p.obj.visible = p.age >= 0 && (!this.fog || this.inSight(p.obj.position, 1.2))
       }
     }
     // final pass

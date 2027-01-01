@@ -120,7 +120,7 @@ export function onLaunch(s, u, q, impact, corrected) {
     s,
     u,
     'team',
-    q.type === 'fpv' ? 'FPV 出动' : '迫击炮发射',
+    q.programName ? q.programName + '出动' : q.type === 'fpv' ? 'FPV 出动' : '迫击炮发射',
     corrected ? '观察员完成修正' : '按最后有效标记',
     '射后复核转移',
     chain,
@@ -183,7 +183,10 @@ export function resolveImpact(s, a) {
       (u) =>
         live(u) && u.side === side && u.warnChain === 'def-' + a.chain && u.link > 0.44 && dist(u, a.p) < 10,
     )
-    const jam = relay && guarded && s.command[side].ew && s.band[side] > 0 && s.bandwidth(side)
+    // In faction games, only an active jammer can spend defensive bandwidth.
+    // The older command flag indicates received interference in 3.1 saves.
+    const emitting = s.armies ? s.staff[side].ew : s.command[side].ew
+    const jam = relay && guarded && emitting && s.band[side] > 0 && s.bandwidth(side)
     const risk = (screen ? 0.52 : 0) + (jam ? 0.52 : 0) + (a.origin.link < 0.25 ? 0.24 : 0)
     if (risk && s.rng() < risk) {
       leave(s, a.origin, 'fpv', a.p)

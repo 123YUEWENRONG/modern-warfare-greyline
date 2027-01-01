@@ -1,5 +1,6 @@
 // A construction draft holds only the orders created in this dialog.
 // The simulation owns checks, material accounting and work already in progress.
+import { buildable, concealedIntel } from './irregular.js'
 import { workTypes, checkWork, remainingMaterial } from './works.js'
 import { $, pct } from './ui.js'
 
@@ -112,6 +113,7 @@ export class WorksPlanner {
     $('#pbar').innerHTML =
       '<div>' +
       Object.entries(workTypes)
+        .filter(([kind]) => buildable(s, 0, kind))
         .map(([k, t]) =>
           tool(
             'type/' + k,
@@ -235,7 +237,12 @@ export class WorksPlanner {
     // Show only observed segments. Never project exact enemy endpoints,
     // assignments, completion progress or durability from an unseen order.
     const world = p.b.world
+    for (const mark of concealedIntel(p.s, 0)) {
+      dot(mark, 5, '#ffac56', '#061019', 2)
+      text(mark, mark.kind === 'trap' ? '可疑陷阱' : '洞口', '#ffac56', 13, 10)
+    }
     for (const w of p.s.works || []) {
+      if (p.s.armies && ['tunnel', 'trap'].includes(w.kind) && world.fog !== false) continue
       if (w.side !== 1 || w.status !== 'done') continue
       if (
         world.fog !== false &&

@@ -2,6 +2,7 @@ import { $, btn, names, icon, pct } from './ui.js'
 import { kits } from './kit.js'
 import { actions, distance, living, point } from './command.js'
 import { tools, draft, shortcuts, hasTarget, choices, validPoint, preview, applyStroke } from './quick.js'
+import { buildable } from './irregular.js'
 import { workTypes } from './works.js'
 import { drawSight } from './sight.js'
 import { infiltration } from './approach.js'
@@ -11,7 +12,7 @@ const tool = (k, label, art, cls = '', hint = '') =>
 const text = (el, str) => {
   if (el.textContent !== str) el.textContent = str
 }
-const role = (u) => u.variant === 'tank' ? '主战坦克' : u.tradeName || names[u.role] || '分队'
+const role = (u) => (u.variant === 'tank' ? '主战坦克' : u.tradeName || names[u.role] || '分队')
 const available = (u) => u && u.side === 0 && living(u) && !u.abandoned
 const current = (b, id) => b.s.units[id - 1]
 const arc = (d) => actions[d?.kind]?.aim === 'arc'
@@ -224,6 +225,7 @@ export class FieldDeck {
         const extra =
           k === 'build'
             ? Object.entries(workTypes)
+                .filter(([id]) => buildable(s, 0, id))
                 .map(([id, w]) => tool(id, w.name, null, id === d.work ? 'lit' : ''))
                 .join('')
             : k === 'move'
@@ -329,7 +331,9 @@ export class FieldDeck {
     let tip =
       v.why ||
       (build
-        ? '自动派工 · 到场后开工'
+        ? d.work === 'trap'
+          ? '中央生效 · 会误伤，工兵可排险'
+          : '自动派工 · 到场后开工'
         : (subject?.name || (subject ? role(subject) : '')) + ' ' + (help[d.kind] || actions[d.kind].hint))
     if (d.kind === 'pair' && !subject && !d.subject) tip = '点青圈选掩护队，再画跃进路线 · 两道命令分别传递'
     if (d.kind === 'pair' && subject)

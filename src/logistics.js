@@ -13,10 +13,10 @@ const linked = (s, a, b) =>
   (range(a, b) <= 12 && s.nav.los(a, b, true))
 const demand = (u) => u.maxAmmo && u.ammo / u.maxAmmo <= 0.42
 const lowFuel = (u) => u.role === 'apc' && u.fuel <= 2.3
-const rounds = 64,
-  litres = 4
-function manifest(r, v) {
-  const ammo = Math.min(rounds - v.supplyAmmo, r.ammo)
+import { profile } from './armies.js'
+const litres = 4
+function manifest(r, v, rounds) {
+  const ammo = Math.min(Math.max(0, rounds - v.supplyAmmo), r.ammo)
   const fuel = Math.min(litres - v.supplyFuel, Math.max(0, r.fuel - 2))
   v.supplyAmmo += ammo
   r.ammo -= ammo
@@ -55,6 +55,7 @@ export function hasSupply(s, u) {
 }
 export function resupply(s, v, dt) {
   const side = v.side,
+    rounds = s.armies ? profile(s.armies[side].id).haul : 64,
     base = serviceBase(s, v, 'depot'),
     r = s.resources[side],
     st = s.stats[side],
@@ -67,7 +68,7 @@ export function resupply(s, v, dt) {
   if (!v.staged) {
     v.staged = true
     const g = s.groupFor(v)
-    if (g.start || g.route?.length) manifest(r, v)
+    if (g.start || g.route?.length) manifest(r, v, rounds)
   }
   const available = (u) =>
     u !== v &&
@@ -145,7 +146,7 @@ export function resupply(s, v, dt) {
     if (v.loading < (base.code ? 0.55 : 1.3)) return true
     v.loading = 0
     const before = v.supplyAmmo + v.supplyFuel
-    manifest(r, v)
+    manifest(r, v, rounds)
     if (!base.code) v.forwardLoad = false
     if (base.code && v.supplyAmmo + v.supplyFuel > before) {
       b.loads++

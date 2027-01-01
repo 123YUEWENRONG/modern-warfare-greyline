@@ -1,6 +1,8 @@
 import { halfX as edgeX, halfZ as edgeZ } from './frontier.js'
 // Only completed projects add links. They remain private to the owner.
 // Building stock is independent of the campaign repair budget.
+import { irregular, workScale, buildable, crewStock, watchConcealed, localRules } from './irregular.js'
+import { armyLog } from './armies.js'
 import { cancel, event, mirror } from './atoms.js'
 import { leave } from './traces.js'
 
@@ -24,6 +26,18 @@ export const workTypes = Object.freeze({
     min: 8,
     max: 36,
   }),
+  trap: Object.freeze({
+    ...type(
+      '简易陷阱',
+      '仅标线中央生效，完工后延迟启用。可能失效或误伤，工兵可排险。',
+      '#f3a156',
+      1.45,
+      1.3,
+      1.28,
+      28,
+    ),
+    max: 6,
+  }),
   net: type('防护网', '遮护网下单位，拦截 FPV 后损失耐久。', '#a6cbf8', 3.8, 1.45, 1.02, 72),
 })
 const point = (w, t = 0.5) => ({ x: w.x + (w.tx - w.x) * t, z: w.z + (w.tz - w.z) * t })
@@ -32,7 +46,7 @@ const distance = (u, p) => Math.hypot(u.x - p.x, u.z - p.z)
 const live = (u) => !!u?.n && !u.wreck && !u.disabled && !u.transit
 const pending = (w) => !['done', 'cancelled', 'destroyed'].includes(w.status)
 const refund = (w) => (w.progress > 0 ? Math.floor(w.cost * (1 - w.progress)) : w.cost)
-const cost = (spec, length) => Math.ceil(spec.supplies * length + 1)
+const cost = (spec, length, scale) => Math.ceil(spec.supplies * length * scale.cost + 1)
 const clamp = (value, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, value))
 const cancelled = (w, orders) => pending(w) && orders.some((o) => o.cancel === w.id)
 const active = (w) => !['destroyed', 'cancelled'].includes(w.status)
@@ -69,15 +83,18 @@ export function initWorks(s) {
   s.works = []
   s.workSerial = 0
   s.material = [48, 48]
+  if (s.armies) s.reserveCrew ??= crewStock(s)
   s.workRevision = 0
   s.nextWorks = [21, s.theater === 'quarry' || s.forces?.[1] === 'guard' ? 0 : 21]
+  if (irregular(s, 1)) s.nextWorks[1] = 4
   s.nextCrewCheck = 0
 }
 export function remainingMaterial(s, side, orders = []) {
   let stock = s.material?.[side] ?? 48
   for (const w of s.works || []) if (w.side === side && cancelled(w, orders)) stock += refund(w)
   for (const o of orders)
-    if (workTypes[o.kind] && Number.isFinite(len(o))) stock -= cost(workTypes[o.kind], len(o))
+    if (workTypes[o.kind] && Number.isFinite(len(o)))
+      stock -= cost(workTypes[o.kind], len(o), workScale(s, side, o.kind))
   return stock
 }
 // Segment vs. a rectangular terrain footprint expanded by the construction
@@ -104,14 +121,16 @@ function touches(w, b, r) {
 export function checkWork(s, side, order, allOrders = []) {
   const spec = workTypes[order?.kind],
     length = spec ? len(order) : 0
+  const scale = workScale(s, side, order?.kind)
   const valid = spec && [order.x, order.z, order.tx, order.tz, length].every(Number.isFinite)
   const result = {
     ok: false,
     reason: '',
-    cost: valid ? cost(spec, length) : 0,
-    seconds: valid ? Math.ceil(2 + spec.seconds * length) : 0,
+    cost: valid ? cost(spec, length, scale) : 0,
+    seconds: valid ? Math.ceil(2 + spec.seconds * length * scale.time) : 0,
   }
   const fail = (reason) => ({ ...result, reason })
+  if (!buildable(s, side, order?.kind)) return fail('此编制无法建造简易陷阱')
   if (!valid) return fail('请选择工事并在地图上划线')
   if (length < spec.min - 0.0001 || length > spec.max + 0.0001)
     return fail(spec.name + '长度应为 ' + spec.min + '–' + spec.max + ' 米')
@@ -276,7 +295,7 @@ const committed = (s, u) =>
 function allowed(s, u, w) {
   if (!live(u) || u.side !== w.side || u.constructId || committed(s, u) || u.action?.passive) return false
   if (!s.orders[u.side].forward && distance(s.bases[u.side], w) > 20) return false
-  if (w.kind === 'tunnel' && u.role !== 'engineer') return false
+  if (['tunnel', 'trap'].includes(w.kind) && u.role !== 'engineer') return false
   if (u.role !== 'engineer' && !(u.role === 'rifle' && s.t - w.placed >= 9 && distance(u, w) < 22))
     return false
   const g = s.groupFor?.(u)
@@ -287,6 +306,15 @@ function allowed(s, u, w) {
 // optional defensive works have the same time, stock and risk as player jobs.
 function planLocalDefense(s) {
   const side = 1
+  const local = irregular(s, side)
+  if (
+    s.armies &&
+    (s.command[side].link < 0.31 ||
+      s.band[side] < 1 ||
+      s.queue.some((q) => q.side === side && q.patch?.construction))
+  )
+    return
+  const request = (p) => (s.armies ? s.order({ construction: [p] }, side) : submitWorks(s, side, [p]))
   if (
     s.t < s.nextWorks[side] ||
     s.orders[side].mission === 'withdraw' ||
@@ -294,7 +322,7 @@ function planLocalDefense(s) {
   )
     return
   s.nextWorks[side] = s.t + 34
-  if (s.works.filter((w) => w.side === side).length >= 2) return
+  if (s.works.filter((w) => w.side === side).length >= (local ? 4 : 2)) return
   const u = s.units.find(
     (v) =>
       v.side === side &&
@@ -323,16 +351,21 @@ function planLocalDefense(s) {
           }
           if (!checkWork(s, side, w).ok) continue
           const hide = !s.nav.clear(w, point(w, 1), 0.45)
-          if (!hide && s.t < 45) continue
+          if (!hide && s.t < 45 && !local) continue
           const score = distance(w, u) + distance(point(w, 1), goal) + dist * 0.21 - (hide ? 11 : 0)
           tries.push({ w, score })
         }
     if (tries.length) {
-      submitWorks(s, side, [tries.sort((a, b) => a.score - b.score)[0].w])
+      request(tries.sort((a, b) => a.score - b.score)[0].w)
       return
     }
   }
-  const a = s.works.some((w) => w.side === side) ? 'net' : 'wall'
+  const a =
+    local && !s.works.some((w) => w.side === side && w.kind === 'trap' && active(w))
+      ? 'trap'
+      : s.works.some((w) => w.side === side)
+        ? 'net'
+        : 'wall'
   for (const [dx, dz] of [
     [-2, 0],
     [-4, 3],
@@ -342,7 +375,7 @@ function planLocalDefense(s) {
   ]) {
     const p = { kind: a, x: u.x + dx, tx: u.x + dx, z: u.z + dz - 3, tz: u.z + dz + 3 }
     if (checkWork(s, side, p).ok) {
-      submitWorks(s, side, [p])
+      request(p)
       return
     }
   }
@@ -367,7 +400,7 @@ export function updateWorks(s) {
   s.nextCrewCheck = s.t + 0.55
   for (const w of s.works) {
     if (w.status === 'done') {
-      observeWork(s, w)
+      if (!watchConcealed(s, w)) observeWork(s, w)
       continue
     }
     if (!pending(w) || !w.workerId) continue
@@ -485,6 +518,12 @@ export function runWork(s, u, dt) {
     s.map.tunnels.push({ side: w.side, id, work: w.id, a: point(w, 0), b: point(w, 1) })
     leave(s, u, 'noise', point(w, 1))
   }
+  if (w.kind === 'trap') {
+    w.armedAt = s.t + localRules.trapDelay
+    armyLog(s, w.side, 'trapBuilt', '简易陷阱完工 · ' + localRules.trapDelay + ' 秒后启用，慎防误伤')
+  }
+  if (w.kind === 'tunnel' && s.armies)
+    armyLog(s, w.side, 'tunnelBuilt', '地道已通 · 一次一队，出口遇阻会退回')
   w.reason = '已投入使用'
   s.workRevision++
   leave(s, u, w.kind === 'net' ? 'net' : 'foot', p)

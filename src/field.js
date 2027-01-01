@@ -279,7 +279,7 @@ export function fired(s, u, t, shot) {
   leave(s, u, 'casing')
   if (!vehicle(u) && u.ammo) {
     const surface = s.nav.surface[(edgeZ + Math.round(u.z)) * (mapWidth + 1) + edgeX + Math.round(u.x)]
-    const risk = wear(u, s.weather.wet, surface === 2)
+    const risk = wear(u, s.weather.wet, surface === 2) * (u.improvised ? 1.55 : 1)
     // Volley zero is a real shot. Keep the wear stream separate from hit rolls.
     const index = u.wearIndex ?? 0
     u.wearIndex = index + 1

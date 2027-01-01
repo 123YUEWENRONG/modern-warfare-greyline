@@ -1,3 +1,4 @@
+import {limitsFor} from './armies.js'
 import { observerBar, statusLine, toggleWatch, watchFrame } from './observer.js'
 import { siteBar, sitePlan } from './siteOrders.js'
 import { FieldDeck, kitText } from './fieldDeck.js'
@@ -708,7 +709,7 @@ export class Battle {
         '</span>带宽 ' +
         s.band[0] +
         '/' +
-        s.limits.band +
+        limitsFor(s,0).band +
         '</div>' +
         (this.collapsed
           ? ''

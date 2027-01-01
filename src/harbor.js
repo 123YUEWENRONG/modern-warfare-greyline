@@ -203,14 +203,16 @@ function warehouse(g, o, R, low) {
     g.box(x + s * 3, h + 0.98, z, 1.48, 0.062, 0.83, ink)
   }
 }
+// Outer docks can have more rows than the four paint variants.
+const containerPaint = [0x914d39, 0x415c68, 0x9c753f, 0x576350]
 function boxes(g, o, low) {
-  const { x, z, w, d, h, style } = o,
+  const { x, z, w, d, h, style = 0 } = o,
     rows = Math.round(d / 2.5)
   for (let row = 0; row < rows; row++)
     for (let tier = 0; tier < (row === 0 && h > 3 ? 2 : 1); tier++) {
       let y = 2.3 * tier,
         Z = z + (row - (rows - 1) * 0.5) * 2.51,
-        C = [0x914d39, 0x415c68, 0x9c753f, 0x576350][row + tier * 2 + style]
+        C = containerPaint[(row + tier * 2 + style) % containerPaint.length]
       g.box(x, y, Z, w - 0.12, 2.27, 2.38, C)
       if (!low)
         for (let j = 0; j < 20; j++)

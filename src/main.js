@@ -182,7 +182,7 @@ const app = {
     ${btn('options', icon('settings') + '游戏设置', 'menulink')}
    </div>
   </div>
-  <footer class="splashfoot"><span><i class="light"></i> 单人战役　<span class="muted">/　战术即时战略</span></span>${dl}<span class="mono version">GL–01　 /　 V 3.2</span></footer></main>`
+  <footer class="splashfoot"><span><i class="light"></i> 单人战役　<span class="muted">/　战术即时战略</span></span>${dl}<span class="mono version">GL–01　 /　 V 3.2.1</span></footer></main>`
   },
   restart() {
     let seed = this.save ? Math.floor(Math.random() * 85000) + 1000 : 337
@@ -396,12 +396,12 @@ const app = {
       } catch (error) {
         console.error(error)
         this.menu()
-        this.dialog(
-          '未能载入战场',
-          '<p>战场需要 WebGL 2。请使用支持硬件加速的新版浏览器，并确认图形加速已开启。</p><p id="error"></p>' +
-            btn('close', '返回', 'primary'),
-        )
-        $('#error').textContent = error.message
+        const message = error?.message || String(error)
+        const hint = /^Error creating WebGL context\b/.test(message)
+          ? '无法初始化 WebGL 2。请确认浏览器支持 WebGL 2，且已开启图形加速。'
+          : theaters[this.c.theater].name + '载入失败。请返回重试，若仍失败请附上完整错误信息。'
+        this.dialog('未能载入战场', '<p>' + hint + '</p><p id="error"></p>' + btn('close', '返回', 'primary'))
+        $('#error').textContent = message
       }
     }, 70)
   },

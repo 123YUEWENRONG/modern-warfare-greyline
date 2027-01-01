@@ -62,6 +62,14 @@ export function buildWorks(scene, quality = 0) {
           b(end, 1.84, 0, 0.35, 0.24, 2.76, 0x816a53)
           b(end, 1.73, 0, 0.38, 0.15, 0.43, 0xffd573)
         }
+      } else if (w.kind === 'trap') {
+        if (k === Math.floor(count / 2)) {
+          const mid = length / 2
+          b(mid, 0.11, 0, 0.82, 0.22, 0.78, 0x564e35)
+          b(mid, 0.23, 0, 0.59, 0.08, 0.47, 0x343c33)
+          for (const f of [-1, 1]) b(mid + 0.31 * f, 0.25, 0, 0.08, 0.08, 0.65, 0xffb442)
+          b(mid, 0.29, 0, 0.15, 0.08, 0.15, 0xd8552d)
+        }
       } else if (w.kind === 'wall') {
         const n = Math.max(2, Math.round(width / 0.62)),
           step = width / n
@@ -241,7 +249,13 @@ export function buildWorks(scene, quality = 0) {
                 ? w.progress > 0
                 : w.progress === 1
               : part.fraction <= w.progress
-          part.m.visible = built && (!w.side || visible(part.p))
+          const identified =
+            !s.armies ||
+            !w.side ||
+            (w.kind === 'tunnel'
+              ? w.observedEnds?.[part === bays[0] ? 0 : 1]
+              : w.kind !== 'trap' || w.known[0])
+          part.m.visible = !!identified && built && (!w.side || visible(part.p))
           part.pegs.visible = !built && !w.side
         }
       }

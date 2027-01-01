@@ -1,6 +1,7 @@
+import { limitsFor, setupDefaults, startingStock } from './armies.js'
+import { armyTitle, armyPlanner, armyNotes, armyHistory } from './armyUI.js'
 import { beginOperation, sectors, setSector } from './operation.js'
 import { overview, rollCall } from './operationUI.js'
-import { kits } from './kit.js'
 import { faction } from './formations.js'
 import { width as mapWidth, depth as mapDepth } from './frontier.js'
 import { scenarioMenu, scenarioName, introduction, staffReport } from './staffUI.js'
@@ -34,14 +35,19 @@ const game = $('#game'),
   modal = $('#modal')
 function read(key, def) {
   try {
-    return JSON.parse(localStorage.getItem((key === 'settings' ? 'gl1.' : 'gl3.') + key)) ?? def
+    return (
+      JSON.parse(
+        localStorage.getItem((key === 'settings' ? 'gl1.' : 'gl3.2.') + key) ??
+          localStorage.getItem('gl3.' + key),
+      ) ?? def
+    )
   } catch {
     return def
   }
 }
 function write(key, val) {
   try {
-    localStorage.setItem((key === 'settings' ? 'gl1.' : 'gl3.') + key, JSON.stringify(val))
+    localStorage.setItem((key === 'settings' ? 'gl1.' : 'gl3.2.') + key, JSON.stringify(val))
     return true
   } catch {
     return false
@@ -176,16 +182,16 @@ const app = {
     ${btn('options', icon('settings') + '游戏设置', 'menulink')}
    </div>
   </div>
-  <footer class="splashfoot"><span><i class="light"></i> 单人战役　<span class="muted">/　战术即时战略</span></span>${dl}<span class="mono version">GL–01　 /　 V 3.1</span></footer></main>`
+  <footer class="splashfoot"><span><i class="light"></i> 单人战役　<span class="muted">/　战术即时战略</span></span>${dl}<span class="mono version">GL–01　 /　 V 3.2.1</span></footer></main>`
   },
   restart() {
     let seed = this.save ? Math.floor(Math.random() * 85000) + 1000 : 337
-    this.c = { ...fresh(seed), scale: 'large' }
+    this.c = { ...fresh(seed), ...setupDefaults, scale: 'large' }
     if (this.slot === 'campaign') {
       beginOperation(this.c)
       this.hub()
     } else {
-      Object.assign(this.c, {mode:'field',difficulty:'hard'})
+      Object.assign(this.c, { mode: 'field' })
       this.save = { kind: 'brief', c: this.c }
       this.store()
       this.prepare()
@@ -214,6 +220,14 @@ const app = {
     this.mode = 'brief'
     this.sound.scene('menu')
     this.draft = clone(this.save?.prep ?? this.c)
+    if (!this.draft.redArmy)
+      Object.assign(this.draft, {
+        redArmy: 'regular',
+        blueArmy: 'regular',
+        redPack: 0,
+        bluePack: 0,
+        carriedStock: this.draft.history.length > 0,
+      })
     this.draft.sequence ??= 'ABC'
     this.draft.spent ??= []
     this.briefTab = this.c.history.length ? 'shop' : 'doctrine'
@@ -245,20 +259,23 @@ const app = {
         ' / 04　' +
         sectors[c.theater].title +
         '</b>'
-      : '<small>模式</small>' + btn('matchMode/field','野战遭遇', field ? 'chosen' : '') + btn('matchMode/nodes','节点作战',!field?'chosen':'') + '<small>战场</small>' +
+      : '<small>模式</small>' +
+        btn('matchMode/field', '野战遭遇', field ? 'chosen' : '') +
+        btn('matchMode/nodes', '节点作战', !field ? 'chosen' : '') +
+        '<small>战场</small>' +
         Object.entries(theaters)
           .map(([id, v]) => btn('theater/' + id, v.name, c.theater === id ? 'chosen' : ''))
           .join('')
   }</div><div><small>兵力</small>${btn('scale/standard', '标准', c.scale === 'standard' ? 'chosen' : '')}${btn('scale/large', '加强', c.scale === 'large' ? 'chosen' : '')}</div></div>
   <div class="briefgrid">
    <section class="mapboard"><div class="briefhead">${caption((c.operation ? sectors[c.theater].task : field ? '野战遭遇' : '节点作战') + '　 /　 264 × 176 m')}<h2>${st.name}</h2></div>
-   <p><strong class="own-force">${faction(c.redForce).name} · ${kits[c.redKit || 'standard'].name}</strong>　对　<strong class="other-force">${faction(c.blueForce).name} · ${kits[c.blueKit || 'standard'].name}</strong>　·　${c.operation ? sectors[c.theater].objective + ' 或按自由夺控条件取胜。' : field ? '地图地标仅用于定位。双方从集结区出发；强敌难度对手开局额外两组。对方可行动战斗组降至初始数量的20%及以下并保持15秒获胜，超时按双方剩余比例结算（差不足10个百分点为平局）。' : st.hint}</p>
+   <p><strong class="own-force">${armyTitle(c, 'red')}</strong>　对　<strong class="other-force">${armyTitle(c, 'blue')}</strong>　·　${c.operation ? sectors[c.theater].objective + ' 或按自由夺控条件取胜。' : field ? '地标仅供定位。对方有效战斗组降至 20% 以内并维持 15 秒即可获胜。超时比剩余比例，差不足 10 个百分点' + (c.missionTie && c.redArmy !== c.blueArmy ? '按保障任务裁定。' : '为平局。') + (c.difficulty === 'hard' ? '强敌额外两组。' : '') : st.hint}</p>
    <canvas class="chart" id="briefChart"></canvas>
-   <div class="maplegend">${field ? climatePicker(c.climate) + '<span class="note">地图地标不计分</span>' : ''}<label class="sequence" ${field?'hidden':''}>优先顺序<select id="sequence" aria-label="节点优先顺序">${['ABC', 'ACB', 'BAC', 'BCA', 'CAB', 'CBA'].map((seq) => '<option value="' + seq + '" ' + (seq === c.sequence ? 'selected' : '') + '>' + [...seq].join(' → ') + '</option>').join('')}</select></label>${field ? '' : climatePicker(c.climate) + btn('preNodes', icon('radio', 16) + '节点指挥', 'nd-brief')}</div>
+   <div class="maplegend">${field ? climatePicker(c.climate) + '<span class="note">地图地标不计分</span>' : ''}<label class="sequence" ${field ? 'hidden' : ''}>优先顺序<select id="sequence" aria-label="节点优先顺序">${['ABC', 'ACB', 'BAC', 'BCA', 'CAB', 'CBA'].map((seq) => '<option value="' + seq + '" ' + (seq === c.sequence ? 'selected' : '') + '>' + [...seq].join(' → ') + '</option>').join('')}</select></label>${field ? '' : climatePicker(c.climate) + btn('preNodes', icon('radio', 16) + '节点指挥', 'nd-brief')}</div>
    <p class="note">${field ? '可在推演部署中任意设置路线，无需经过地标。' : c.policy ? [...c.sequence].map((code) => code + ' ' + { take: '夺取', block: '封锁', drop: '放弃' }[c.policy.modes[code]]).join('　') : '点击地图选首攻，打开节点指挥可改封锁与弃守。'}　限时 9 分钟</p></section>
    <section class="prep">
     <div class="pair"><h3>战前准备</h3><span class="amber">整备点　<b>${budget}</b></span></div>
-    ${btn('scenario', icon('settings', 17) + '<b>对局设置</b><span>' + scenarioName(c) + '</span>' + icon('chevron', 15), 'sf-brief')}
+    <div class="ar-brief">${btn('armyMenu', icon('army', 17) + '<b>阵营与编制</b>', 'sf-brief ar-open')}${btn('scenario', icon('settings', 17) + '<b>对局设置</b><span>' + scenarioName(c) + '</span>' + icon('chevron', 15), 'sf-brief')}</div>
     <div class="prepnav">${btn('prepare/doctrine', '指挥学说', shop ? '' : 'current')}${btn('prepare/shop', '物资整备', shop ? 'current' : '')}</div>
     ${
       shop
@@ -299,7 +316,10 @@ const app = {
      <div class="readiness">${Object.entries({
        兵力: c.strength,
        士气: c.morale,
-       主车: c.armor,
+       ...(c.redArmy === 'irregular'
+         ? { 医疗储备: Math.min(1, startingStock(c).med / 6) }
+         : { 步战车: c.armor }),
+       ...(c.redArmy === 'regular' ? { 坦克: c.tankHealth ?? 1 } : {}),
        中继: c.hqHealth,
      })
        .map(
@@ -307,7 +327,7 @@ const app = {
            '<div><div class="pair">' + label + '<b>' + pct(n) + '</b></div>' + meter(n, 'cyan') + '</div>',
        )
        .join('')}</div>
-     ${inventory(c)}
+     ${inventory({ ...c, resources: startingStock(c) })}
    </section>
   </div>
   <footer class="briefbottom"><span class="muted mono">SEED　${c.seed}　 /　${'第 ' + (k + 1) + ' 场'}</span><span class="muted">可在战术图上编组、绘制路线与设置出发时间</span>${btn('deploy', '直接进入', 'ghost')}${btn('planStart', icon('map', 18) + '推演部署' + icon('next', 18), 'primary')}</footer></section></main>`
@@ -376,12 +396,12 @@ const app = {
       } catch (error) {
         console.error(error)
         this.menu()
-        this.dialog(
-          '未能载入战场',
-          '<p>战场需要 WebGL 2。请使用支持硬件加速的新版浏览器，并确认图形加速已开启。</p><p id="error"></p>' +
-            btn('close', '返回', 'primary'),
-        )
-        $('#error').textContent = error.message
+        const message = error?.message || String(error)
+        const hint = /^Error creating WebGL context\b/.test(message)
+          ? '无法初始化 WebGL 2。请确认浏览器支持 WebGL 2，且已开启图形加速。'
+          : theaters[this.c.theater].name + '载入失败。请返回重试，若仍失败请附上完整错误信息。'
+        this.dialog('未能载入战场', '<p>' + hint + '</p><p id="error"></p>' + btn('close', '返回', 'primary'))
+        $('#error').textContent = message
       }
     }, 70)
   },
@@ -448,6 +468,7 @@ const app = {
       .map((l) => parseFloat(l.text.split('延迟 ')[1]))
       .filter(Number.isFinite)
     const notes = [
+      ...armyNotes(s),
       ...s.stats.map(
         (v, i) =>
           (i ? '蓝方' : '红方') +
@@ -465,9 +486,19 @@ const app = {
           v.sharedAmmo +
           ' 份备弹。',
       ),
-      s.mode === 'field' ? '双方剩余战斗组：' + s.fieldStatus().own + '/' + s.fieldStatus().ownInitial + ' 对 ' + s.fieldStatus().opponent + '/' + s.fieldStatus().opponentInitial + '。结算不使用据点数。' : first
-        ? clock(first.t) + ' 首次进入节点区。最多同时控制 ' + peak.held + ' 处（' + clock(peak.t) + '）。'
-        : '前锋未能进入据点。',
+      s.mode === 'field'
+        ? '双方剩余战斗组：' +
+          s.fieldStatus().own +
+          '/' +
+          s.fieldStatus().ownInitial +
+          ' 对 ' +
+          s.fieldStatus().opponent +
+          '/' +
+          s.fieldStatus().opponentInitial +
+          '。结算不使用据点数。'
+        : first
+          ? clock(first.t) + ' 首次进入节点区。最多同时控制 ' + peak.held + ' 处（' + clock(peak.t) + '）。'
+          : '前锋未能进入据点。',
       clock(linkLow.t) +
         ' 通信最低 ' +
         pct(linkLow.link) +
@@ -476,9 +507,11 @@ const app = {
           ? '共确认 ' + delays.length + ' 道指令，最大延迟 ' + Math.max(...delays).toFixed(1) + ' 秒。'
           : '全程按初始指令执行。'),
       '炮弹消耗 ' +
-        (this.c.resources.shells - s.resources[0].shells) +
+        ((s.armies?.[0].initialStock.shells ?? this.c.resources.shells) +
+          (s.armies?.[0].depotUses || 0) * 2 -
+          s.resources[0].shells) +
         '，无人机消耗 ' +
-        (this.c.resources.drones - s.resources[0].drones) +
+        ((s.armies?.[0].initialStock.drones ?? this.c.resources.drones) - s.resources[0].drones) +
         '，剩余备件 ' +
         s.resources[0].parts +
         '。',
@@ -498,12 +531,12 @@ const app = {
     }
     const highlights = logs.length ? table(logs) : '<p class="muted">该类别无记录</p>'
     game.innerHTML = `<main class="backdrop"><section class="room report">
-   <header class="roomtop"><div class="row">${mark}<strong>战后复盘</strong>　<span class="muted">${theaters[this.c.theater].name}　/　${s.mode==='field'?'野战遭遇':'控制 '+held+' 处'}</span></div>
+   <header class="roomtop"><div class="row">${mark}<strong>战后复盘</strong>　<span class="muted">${theaters[this.c.theater].name}　/　${s.mode === 'field' ? '野战遭遇' : '控制 ' + held + ' 处'}</span></div>
     <small class="mono">${this.s.scenario.assist ? '单机辅助 / ' : ''}${this.foff ? '全图观察记录　 /　 ' : ''}SEED　${s.seed}　·　${clock(s.t)}</small></header>
    <div class="briefgrid">
     <div class="paper">
-    <div class="pair"><h2>${s.result.draw?'平局':win ? '行动成功' : s.result.partial ? '部分成功' : '行动失利'}</h2><span class="stamp ${win ? '' : 'redstamp'}">${s.result.draw?'比赛结束':win ? '任务完成' : s.result.partial ? '可以继续' : '未达目标'}</span></div>
-    <p>${reason}。${s.mode==='field'?'地标不计分':s.objectives.map((o) => o.code + ' ' + o.label + ' · ' + o.status).join('　')}，我方平均士气 ${pct(s.command[0].morale)}。</p>
+    <div class="pair"><h2>${s.result.draw ? '平局' : win ? '行动成功' : s.result.partial ? '部分成功' : '行动失利'}</h2><span class="stamp ${win ? '' : 'redstamp'}">${s.result.draw ? '比赛结束' : win ? '任务完成' : s.result.partial ? '可以继续' : '未达目标'}</span></div>
+    <p>${reason}。${s.mode === 'field' ? '地标不计分' : s.objectives.map((o) => o.code + ' ' + o.label + ' · ' + o.status).join('　')}，我方平均士气 ${pct(s.command[0].morale)}。</p>
     <canvas id="routeChart" class="chart"></canvas>
     <div class="row scrub">${ib('replay', 'play', '播放轨迹')}<input id="scrub" aria-label="回放时间" type="range" min="0" max="${s.t}" step="0.1" value="${this.reportData.until}"><time id="cursor"></time>
     <select id="trail" aria-label="编组路线"><option value="">全部路线</option>${this.reportData.trails
@@ -534,10 +567,11 @@ const app = {
             .slice(-4)
             .map((l) => clock(l.t) + ' ' + l.text)
             .join('。')
-        : '对方未发出反击或撤退指令。'
+        : s.armies?.[1].events.find((e) => e.key === 'phase')?.text || '对方未发出反击或撤退指令。'
     }</p>
     <div class="tabs">${Object.entries({
       main: '要点',
+      ...(s.armies ? { armies: '阵营' } : {}),
       fire: '火力',
       aid: '保障',
       all: '全部',
@@ -545,7 +579,7 @@ const app = {
     })
       .map(([k, t]) => btn('report/' + k, t, tab === k ? 'current' : ''))
       .join('')}</div>
-    ${tab === 'main' ? '<div class="reportnotes">' + notes.map((n) => '<div>' + n + '</div>').join('') + '</div>' : ''}${highlights}</div>
+    ${tab === 'main' ? '<div class="reportnotes">' + notes.map((n) => '<div>' + n + '</div>').join('') + '</div>' : ''}${tab === 'armies' ? armyHistory(s) : highlights}</div>
    </div>
    <footer class="briefbottom">${this.c.operation ? btn('roll', '人员名册', 'link') : btn('summary', '作战总结', 'link')}${btn('retry', icon('reset') + '重新推演', 'ghost')}${btn('next', (this.c.operation ? (this.next.finished ? '查看结局' : '返回战役地图') : '选择下一战场') + icon('next'), 'primary')}</footer>
    </section></main>`
@@ -556,15 +590,23 @@ const app = {
     chart($('#routeChart'), 'report', this.s, r)
     const h = (r.until >= this.s.t ? r.history.at(-1) : r.history[Math.floor(r.until)]) || r.history[0]
     $('#situation').innerHTML =
-      this.s.mode === 'field' ? '<span>可行动战斗组　<b>'+h.n+' / '+h.opp+'</b> 我 / 敌</span><span>通信　<b>'+pct(h.link)+'</b></span>' : '<span>节点　<b>' +
-      h.nodes.map((o) => o.code + ' ' + o.status).join(' · ') +
-      '</b></span><span>区域战力　<b>' +
-      h.n.toFixed(1) +
-      ' / ' +
-      h.opp.toFixed(1) +
-      '</b>　我 / 敌</span><span>通信　<b>' +
-      pct(h.link) +
-      '</b></span>'
+      this.s.mode === 'field'
+        ? '<span>可行动战斗组　<b>' +
+          h.n +
+          ' / ' +
+          h.opp +
+          '</b> 我 / 敌</span><span>通信　<b>' +
+          pct(h.link) +
+          '</b></span>'
+        : '<span>节点　<b>' +
+          h.nodes.map((o) => o.code + ' ' + o.status).join(' · ') +
+          '</b></span><span>区域战力　<b>' +
+          h.n.toFixed(1) +
+          ' / ' +
+          h.opp.toFixed(1) +
+          '</b>　我 / 敌</span><span>通信　<b>' +
+          pct(h.link) +
+          '</b></span>'
     updateReportActivity(r)
     $('#cursor').textContent = clock(r.until)
     $('#scrub').value = r.until
@@ -634,10 +676,11 @@ const app = {
       `<div class="manual">
     ${btn('intro', '游戏介绍与兵种速查', 'sf-quick')}
     <h3>归途行动　 /　四场单人战役</h3><p>从灰岭村落出发，选择河湾与采石场的先后顺序，末战在松岬编组站。每场有特定任务，也能靠常规夺控取胜。胜利得 2 分，部分成功得 1 分。四场战果至少 5 分且最后一场胜利，整场战役才获胜。失败可重试，也能带着损失继续推进。已后送人员休养一场，其他幸存伤员休养两场，阵亡者永久离队。整备时补充兵员可提前归队。</p>
+    <h3>阵营与编制</h3><p>在简报点「阵营与编制」，分别选择我方和对手。主阵营决定兵力、后勤、行动规程与专属支援。另可在对局设置更换装备和携行。按 T 进入「阵营」页检查运作条件，决定抢攻、节约或恢复。新命令要经过通信和带宽队列。</p>
     <h3>00　先看参谋</h3><p>默认由小队按任务自主行动。按 T 或手机点「参谋」查看风险和命令，点「小队指令」选职责和意图。地图支持拖线与点选。看「收发记录」可查延迟、拒绝原因并处理审批。调整封锁可直接点顶部据点。额外胜利目标、带宽、敌方强度和单机接管均在战前「对局设置」选择。还可给双方步兵选择行装。轻装能加快行进，护板可抵挡一次轻武器伤害的一部分，背囊队会在安全时向附近缺弹的友军分弹。</p>
     <h3>现场指挥　点红方标记或按 V</h3><p>选中步兵队点「跟拍」或按 Z，可看每位队员的动作与意图。拖动旋转，双指缩放，换人、换队均不会改令。按 Z 或 Esc 返回指挥。点机动在地面画路线，点压制或伏击从阵位拖向射向，点构筑拖画工事。掩护跃进需另点一队提供掩护，再画机动路线，两道命令分别传递。手机双指平移或缩放，电脑按住 Shift 拖动平移。右键点地预览机动，Enter 发送，退格撤点，Esc 取消。视界中青色为估算观察范围，金色为标称直射距离，橙色为遮挡。不会显示未探明的敌军。</p>
     <h3>01　部署与编组</h3><p>点击简报地图上的据点设为首攻目标，也可直接调整夺点顺序。选「推演部署」打开战术图，在推演地图点「框选」，拖框选取己方小队，选组后点击「编入」。上方统计徒步人员，车辆和中继单列。点选集结点，依次点图或拖动画线，再指定任务和目标。手机可双指缩放，战场中双指旋转。直接进入后按播放键，部队会自主行动。</p>
-    <h3>02　自由野战或节点任务</h3><p>新自由局默认「野战遭遇」。地标不计分，双方从集结区出发。可行动战斗组降至初始数量的20%及以下并持续15秒时判负；同时满足为平局。9分钟后按剩余比例结算，相差不足10个百分点为平局。可在简报切换为传统节点作战。</p><h4>节点作战</h4><p>三个节点同时开放。夺取依次需要清剿、排爆、恢复、警戒和接网。A 提供通信覆盖，B 用于就近补给，C 接应撤离和后送。接入更多节点会延伸覆盖并加速配送。敌军反击、设施受损或作业受阻会中断服务。9 分钟内完成三处接网、两处接网并封锁第三处，或至少一处接网并瓦解敌方作战分队，即可获胜。</p>
+    <h3>02　自由野战或节点任务</h3><p>新自由局默认「野战遭遇」。地标不计分，双方从集结区出发。有效战斗组降至已投入编制的 20% 以内并持续 15 秒时判负。双方同时满足则打平。9 分钟后按剩余比例结算，差不足 10 个百分点默认打平。不同阵营可在战前改用保障任务裁定平局。可在简报切换为传统节点作战。</p><h4>节点作战</h4><p>三个节点同时开放。夺取依次需要清剿、排爆、恢复、警戒和接网。A 提供通信覆盖，B 用于就近补给，C 接应撤离和后送。接入更多节点会延伸覆盖并加速配送。敌军反击、设施受损或作业受阻会中断服务。9 分钟内完成三处接网、两处接网并封锁第三处，或至少一处接网并瓦解敌方作战分队，即可获胜。</p>
     <p>在主战场点顶部 A、B、C，可直接选择先攻、夺取、封锁、放弃或调派预备队，核对后点「下令」。简报或战中打开「节点指挥」设置优先顺序、学说、作业规程与预备队。封锁需要有弹药的警戒队到场并维持通信。放弃会停止值守并移出自动序列。选择安全作业须等工兵到场，选择就地抢通可让步兵慢速排障。战中重排需等通信确认。</p>
     <h3>03　临机改令</h3><p>随时按 P 暂停推演、调整路线。任务卡先选编组，再指定地域或任务。主界面顶部 A、B、C 可定位据点。指令需经通信链路确认。补给车自动向前线运送弹药与燃料，点「后勤」查看车组位置与送达次数。医疗、工程和拖救分队按授权自主支援。</p>
     <h3>04　战场视野</h3><p>红框是我方，蓝色菱形是敌方，橙色标记目标。「战争迷雾」将未知区域遮暗，隐藏未发现的敌军。「无雾层」移除遮罩，敌情仍受侦察限制。「全图观察」向玩家显示双方位置，战报会注明。三种显示均保留双方士兵自己的视野和情报限制。</p>
@@ -695,6 +738,14 @@ const app = {
     switch (k) {
       case 'intro':
         introduction(this)
+        break
+      case 'armyMenu':
+        armyPlanner(this)
+        break
+      case 'armyJump':
+        this.replaying = false
+        this.reportData.until = +p
+        this.track()
         break
       case 'scenario':
         scenarioMenu(this)
@@ -785,11 +836,14 @@ const app = {
         this.menu()
         break
       case 'matchMode':
-        if (!this.draft.operation) { this.draft.mode = p === 'field' ? 'field' : 'nodes'; this.brief() }
+        if (!this.draft.operation) {
+          this.draft.mode = p === 'field' ? 'field' : 'nodes'
+          this.brief()
+        }
         break
       case 'preNodes': {
         const c = this.draft
-        if(c.mode === 'field') return
+        if (c.mode === 'field') return
         openNodes(this, new Sim(c), c.policy, (policy) => {
           if (this.c.history.length && policy.doctrine !== this.c.doctrine && c.points < 1)
             return this.toast('整备点不足')
@@ -833,6 +887,11 @@ const app = {
           climate: this.draft.climate,
           policy: this.draft.policy,
           doctrine: this.draft.doctrine,
+          missionTie: this.draft.missionTie,
+          redArmy: this.draft.redArmy,
+          blueArmy: this.draft.blueArmy,
+          redPack: this.draft.redPack,
+          bluePack: this.draft.bluePack,
           redKit: this.draft.redKit,
           blueKit: this.draft.blueKit,
           redForce: this.draft.redForce,
@@ -892,7 +951,7 @@ const app = {
             '<p>当前带宽 ' +
             s.band[0] +
             '/' +
-            s.limits.band +
+            limitsFor(s, 0).band +
             '　·　士气 ' +
             pct(s.command[0].morale) +
             '　·　链路 ' +

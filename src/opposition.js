@@ -1,3 +1,4 @@
+import { focusValue, tempoRules } from './armyAI.js'
 import { halfX as edgeX, halfZ as edgeZ } from './frontier.js'
 import { applyReads, posture, protection, thresholds } from './initiative.js'
 // The planner consumes a copy of its own radio picture. No access to the
@@ -18,6 +19,9 @@ const functionsByRole = {
   engineer: '工兵作业',
   medic: '伤员接应',
   tow: '车辆回收',
+  mortar: '炮组',
+  scout: '侦察队',
+  fpv: '无人机组',
 }
 const value = { relay: 7, hq: 8, supply: 7, engineer: 5, medic: 4, tow: 3 }
 const clueValue = { rut: 2, antenna: 4, radio: 1.6, marker: 2.5, drag: 2, net: 1 }
@@ -63,7 +67,7 @@ export function memory() {
 // Higher service use is inferred only from distinct visits and local activity.
 export function serviceValue(s, i, e) {
   if (!e || e.disabled || e.confidence < 0.46 || s.t - e.time > 7) return 0
-  const base = value[e.role] || 0
+  const base = (value[e.role] || 0) + focusValue(s.armies?.[1 - i]?.id, e)
   const work =
     e.activity === '工程' || e.activity === '转运' || e.activity === '接应' || e.activity === '中继'
   const watch = e.activity === '警戒'
@@ -112,7 +116,19 @@ export function picture(s, i, units) {
   const windows = s.staff[i].knowledge.readings.windows
     .filter((v) => s.t - v.time < thresholds.window)
     .map((v) => ({ ...v }))
-  return { sites, reports, clues, windows, link, t: s.t, base: point(s.bases[i]), morale: c.morale }
+  return {
+    sites,
+    reports,
+    clues,
+    windows,
+    link,
+    t: s.t,
+    base: point(s.bases[i]),
+    morale: c.morale,
+    foe: s.armies?.[1 - i]?.id,
+    army: s.armies?.[i]?.id,
+    phase: s.armies?.[i]?.cycle?.phase,
+  }
 }
 // Pure tactical assessment: only the public geography and received packet
 // contents cross this boundary. Silence without a local observer proves nothing.
@@ -156,7 +172,7 @@ export function assess(frame, m) {
     const prior = m.seen[e.id],
       fresh = !prior || prior.time < e.time
     const strength = e.confidence * limit(1 - (t - e.time) / 11) * (0.36 + 0.64 * link)
-    const service = value[e.role] || 0
+    const service = (value[e.role] || 0) + focusValue(frame.foe, e)
     const activity = e.activity === '警戒'
     const working = ['转运', '接应', '中继', '工程'].includes(e.activity)
     if (d(e, row) < 24) {
@@ -209,7 +225,16 @@ export function assess(frame, m) {
           .reduce((a, e) => a + e.confidence, 0)
       : 0
     r.cost = Math.max(0, r.guards - r.support) * 0.9 + screens * 1.4 + (m.failed[r.code] > t ? 14 : 0)
+    // A known faction affects the value of a route, not the probability
+    // that an unobserved truck or engineer occupies it.
+    const priority =
+      (r.code === 'B' && ['regular', 'barrage'].includes(frame.army)) ||
+      (r.code === 'C' && frame.army === 'irregular')
+    const protect = priority && (r.recent || !r.online || r.mass > 0)
+    const shift = frame.phase === 'raid' && r.guards >= 2 && !r.recent
     r.score =
+      (protect ? 3.5 : 0) -
+      (shift ? 2.5 : 0) +
       r.dependency +
       Math.min(3, r.clue) +
       Math.min(3, r.mass * 1.4) +
@@ -260,7 +285,7 @@ export function assess(frame, m) {
       : r.readReason ||
         (r.weak
           ? '警戒报告转弱'
-          : r.asset && value[r.asset.role]
+          : r.asset && (value[r.asset.role] || focusValue(frame.foe, r.asset))
             ? functionsByRole[r.asset.role] + ' · 置信 ' + Math.round(r.asset.confidence * 100) + '%'
             : route && t - route.at < 17
               ? '补给车近期轨迹'
@@ -314,7 +339,8 @@ function changeFront(s, i, m, view, profile, now) {
     (main.read?.kind || '') +
     (flank.read?.kind || '') +
     Number(m.limited) +
-    Number(s.orders[i].reserve)
+    Number(s.orders[i].reserve) +
+    (s.armies?.[i]?.cycle?.phase || '')
   if (m.front === key || (now < m.nextPlan && !(m.failed[m.main] > now && main.code !== m.main))) return false
   const groups = structuredClone(s.plans[i].groups)
   const reserve = s.units.find((u) => u.side === i && u.role === 'reserve' && living(u))
@@ -333,12 +359,24 @@ function changeFront(s, i, m, view, profile, now) {
       (g.key === 'b' && (concentrated || site.benefit > 2.5))
     g.goal = point(sweep ? site.aim : site)
     g.style = g.key === 'b' ? 'flank' : g.key === 'a' ? (main.cost > 1.4 ? 'steady' : 'assault') : 'auto'
+    const phase = s.armies?.[i]?.cycle?.phase
+    if (phase && g.key === 'a') g.style = tempoRules[phase].style
+    if (phase === 'spread' || phase === 'break') {
+      const offset = g.key === 'a' ? 0 : g.key === 'b' ? -9 : 8
+      g.goal = goal({ x: g.goal.x + (i ? 1 : -1) * (phase === 'break' ? 11 : 4), z: g.goal.z + offset })
+    }
     if (m.limited) g.style = 'steady'
     g.auto = false
     g.mission = 'take'
     g.route = []
   }
-  s.order({ plan: { groups, sop: m.limited ? 'safe' : 'field' } }, i)
+  const cycle = s.armies?.[i]?.cycle
+  const cautious = cycle && ['brace', 'recover', 'break'].includes(cycle.phase)
+  s.order({ plan: { groups, sop: m.limited || cautious ? 'safe' : 'field' } }, i)
+  if (cycle) {
+    cycle.plans++
+    cycle.last = '主攻 ' + main.code + ' · ' + main.why + '，侧翼 ' + flank.code
+  }
   m.front = key
   m.main = main.code
   m.flank = flank.code
@@ -376,6 +414,14 @@ export function opposing(s, i = 1) {
     profile.reserve -= 0.32
     profile.initiative *= 1.06
   }
+  const cycle = s.armies?.[i]?.cycle
+  if (cycle) {
+    const pace = tempoRules[cycle.phase]
+    profile.commit *= pace.hold / 16
+    profile.initiative *= pace.pace
+    profile.reserve += pace.reserve
+    if (['brace', 'recover', 'break'].includes(cycle.phase)) profile.third = false
+  }
   const frame = picture(s, i, units)
   m.next = now + 1
   if (frame.link < 0.24 || cmd.morale < 0.32) {
@@ -393,6 +439,10 @@ export function opposing(s, i = 1) {
     { main, flank, spare, rows, busy, concentrated } = view
   if (s.queue.some((q) => q.side === i)) return
   const stance = posture(frame, units, s.resources[i], s.network[i])
+  if (cycle && ['recover', 'break', 'spread'].includes(cycle.phase)) {
+    stance.limited = true
+    stance.reason ||= cycle.why
+  }
   if (!!m.limited !== stance.limited) {
     m.limited = stance.limited
     note(
@@ -679,7 +729,11 @@ export function opposing(s, i = 1) {
   // Prefer a second distinct lane over stacking a new lead squad on
   // a raid that is already underway.
   const lead = busyCodes.includes(main.code) && !job('move') ? sideTarget : main
-  if (!job('move')) add('move', lead, lead.why)
+  if (!job('move')) {
+    if (cycle?.phase === 'break' || cycle?.phase === 'recover') add('feint', lead, cycle.why + '，掩护脱离')
+    else if (cycle?.phase === 'raid') add('probe', lead, cycle.why + '，隐蔽接近', true)
+    else add('move', lead, lead.why)
+  }
   // An observed fixed screen is an opportunity for a second route, never
   // permission to shoot. Put the flanking probe behind it and tie down
   // the adjacent approach with a separate element.

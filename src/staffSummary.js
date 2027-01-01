@@ -42,6 +42,7 @@ export const staffEquipment = (u) => {
   return labels[u.role] || names[u.role] || '标准装备'
 }
 export const staffReadiness = (u) => {
+  if (u.staging) return u.hp < 18 ? '待整修' : '等待车间'
   if (u.abandoned) return '已放弃'
   if (u.wreck) return '损毁'
   if (!u.n) return '无人员'
@@ -50,8 +51,8 @@ export const staffReadiness = (u) => {
 }
 // Pre-existing abandoned map wrecks have a nominal side for recovery rules
 // but no initial deployment origin. Do not count them as issued equipment.
-export const staffRosterUnits = (s) => s.units.filter((u) => u.side === 0 &&
-  (staffAvailable(u) || u.origin != null || u.groupKey != null))
+export const staffRosterUnits = (s) =>
+  s.units.filter((u) => u.side === 0 && (staffAvailable(u) || u.origin != null || u.groupKey != null))
 export function staffRosterGroups(s) {
   const own = staffRosterUnits(s)
   const result = groups.map(([key, name, roles]) => ({
@@ -65,7 +66,9 @@ export function staffRosterGroups(s) {
   return result
     .filter((g) => g.units.length)
     .map((g) => {
-      const units = [...g.units].sort((a, b) => Number(staffAvailable(b)) - Number(staffAvailable(a)) || a.id - b.id)
+      const units = [...g.units].sort(
+        (a, b) => Number(staffAvailable(b)) - Number(staffAvailable(a)) || a.id - b.id,
+      )
       return { ...g, units, ready: units.filter(staffAvailable).length }
     })
 }

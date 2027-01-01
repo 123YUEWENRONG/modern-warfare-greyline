@@ -513,7 +513,7 @@ export function plot(b) {
           u.name +
           (u.n && !['apc', 'supply', 'tow', 'hq'].includes(u.role) ? ' ' + u.n + '人' : '') +
           ' · ' +
-          (tag?.name || u.state)
+          (tag?.name || u.state) + (u.role==='hq' && s.armies?.[0].id==='regular' ? ' · '+ (s.armies[0].tech===2?'火控在线':s.armies[0].tech===1?'车间在线':'整备暂停') : '')
         : (u.disabled ? '可回收' : (!w.fog && u.tradeName) || (u.variant==='tank'?'主战坦克':names[u.role])) +
           (i ? ' ' + pct(i.confidence) : '')
       label(0, -23, t, color, 12)

@@ -1,3 +1,5 @@
+import { careTime, repairTime } from './armies.js'
+import { canFit, fitMount, crewStock, localRules } from './irregular.js'
 import { current, nextLeg, objectFor, endOrder } from './command.js'
 import { serviceBase } from './nodes.js'
 import { mirror, cancel, event } from './atoms.js'
@@ -48,7 +50,8 @@ const medic = (u) => u.role === 'medic'
 const foot = (u) => ['rifle', 'scout', 'reserve', 'mg'].includes(u.role)
 const evac = (u) => u.carry || u.towId != null
 const equipment = (kind) => ['vehicle', 'winch', 'relay'].includes(kind)
-const getTask = (s, u) => (equipment(u.service?.kind) ? s.units : s.casualties).find((x) => x.id === u.assistId)
+const getTask = (s, u) =>
+  (equipment(u.service?.kind) ? s.units : s.casualties).find((x) => x.id === u.assistId)
 const mud = (s, u) => s.map.mud.some((o) => Math.abs(u.x - o.x) <= o.w / 2 && Math.abs(u.z - o.z) <= o.d / 2)
 const guarded = (s, u) => u.coveredUntil > s.t
 function report(s, u, kind, title, reason, result) {
@@ -125,7 +128,8 @@ export function updateSupport(s, dt) {
         u.n < 1 ||
         u.disabled ||
         u.wreck ||
-        (!evac(u) && (orders(s, u).mission === 'withdraw' || (s.t - j.last > 1.5 && u.action?.id !== 'smoke')))
+        (!evac(u) &&
+          (orders(s, u).mission === 'withdraw' || (s.t - j.last > 1.5 && u.action?.id !== 'smoke')))
       ) {
         pause(
           s,
@@ -212,7 +216,9 @@ function seen(s, u, v, allies) {
 }
 function blocked(s, u, v, kind) {
   const r = u.retryService
-  return v.sealedUntil > s.t || v.responding != null || (r && r.kind === kind && r.id === v.id && r.until > s.t)
+  return (
+    v.sealedUntil > s.t || v.responding != null || (r && r.kind === kind && r.id === v.id && r.until > s.t)
+  )
 }
 function pickJob(s, u) {
   const o = orders(s, u),
@@ -301,7 +307,13 @@ function pickJob(s, u) {
         !medic(u) &&
         (!c.flagged || u.role === 'engineer' || !c.hazard) &&
         d <
-          (tasked === c ? 35 : c.flagged && u.role === 'engineer' && u.link > 0.36 ? 22 : salvage ? 7 : 3.1) &&
+          (tasked === c
+            ? 35
+            : c.flagged && u.role === 'engineer' && u.link > 0.36
+              ? 22
+              : salvage
+                ? 7
+                : 3.1) &&
         u.load < 0.75 &&
         u.suppression < 0.22 &&
         (tasked === c || (c.flagged && c.hazard) || u.ammo < u.maxAmmo) &&
@@ -347,7 +359,8 @@ function pickJob(s, u) {
         continue
       const enemy = v.side !== u.side
       if (enemy && (!o.salvage || !v.disabled)) continue
-      if (!v.disabled && (v.hp >= (repairOrder ? 82 : o.priority === 'repair' ? 68 : 55) || v.moving)) continue
+      if (!v.disabled && (v.hp >= (repairOrder ? 82 : o.priority === 'repair' ? 68 : 55) || v.moving))
+        continue
       if (!seen(s, u, v, allies)) continue
       if (!o.forward && dist(base, v) > 20) continue
       const prepared = v.checked === u.side
@@ -643,7 +656,7 @@ function rescue(s, u, c, dt) {
     }
     if (!c.stable && !c.compress) {
       const kit = supplies.med > 0
-      const duration = dress.stabilize * (medic(u) ? 1 : 1.68) * (kit ? 1 : 1.3)
+      const duration = dress.stabilize * careTime(s, u.side) * (medic(u) ? 1 : 1.68) * (kit ? 1 : 1.3)
       if (
         timed(
           s,
@@ -1006,7 +1019,7 @@ function recover(s, u, v, dt) {
   return true
 }
 function parts(v, u) {
-  return 1 + Number(v.side !== u.side || v.hp < 24)
+  return 1 + Number(v.side !== u.side || v.hp < 24) + (v.mount ? localRules.mountRepair : 0)
 }
 function costs(s, u, v) {
   const r = rsrc(s, u)
@@ -1125,7 +1138,7 @@ function repair(s, u, v, dt) {
         'repair',
         j.inShop ? '后方整备' : '战地抢修',
         '备件 −' + parts(v, u) + ' · 燃料 −' + (v.disabled ? 2 : 1),
-        f.field + (hostile ? 1.5 : 0) + (u.n < 2 && !j.inShop ? 1 : 0),
+        f.field * repairTime(s, u.side) + (hostile ? 1.5 : 0) + (u.n < 2 && !j.inShop ? 1 : 0),
       )
     )
       j.fixed = true
@@ -1144,8 +1157,16 @@ function repair(s, u, v, dt) {
       }
       return true
     }
-    if (!timed(s, u, dt, 'load', '涂装识别标志', '通报友军 · 分配后备乘员', f.identify)) return true
+    if (!j.identified && !timed(s, u, dt, 'load', '涂装识别标志', '通报友军 · 分配后备乘员', f.identify))
+      return true
+    j.identified = true
   }
+  const converting = foreign && canFit(s, u.side, v)
+  if (
+    converting &&
+    !timed(s, u, dt, 'repair', '加装缴获副枪', '占用额外乘员 · 有偏转误击风险', localRules.mountTime)
+  )
+    return true
   const wasDisabled = v.disabled
   stock.parts -= parts(v, u)
   stock.fuel -= v.disabled ? 2 : 1
@@ -1156,7 +1177,7 @@ function repair(s, u, v, dt) {
       report(s, u, 'success', '原车乘员移交', '车辆已隔离', '原乘员组转交后方')
     }
     s.reserveCrew[u.side]--
-    const ammo = Math.min(v.role === 'apc' ? 8 : 0, stock.ammo)
+    const ammo = Math.min(v.role === 'apc' ? 8 : 0, stock.ammo - (converting ? localRules.mountAmmo : 0))
     stock.ammo -= ammo
     Object.assign(v, {
       name: v.role === 'tow' ? '回收牵引车' : v.role === 'supply' ? '缴获补给车' : '战利步战车',
@@ -1176,6 +1197,8 @@ function repair(s, u, v, dt) {
     })
     // A recovered hull can start with zero magazine capacity. Fit the new
     // crew's weapon and remove the previous side's local reports and orders.
+    if (s.armies) v.army = s.armies[u.side].id
+    fitMount(s, v, converting)
     kit(v)
     Object.assign(v, {
       drill: null,
@@ -1302,14 +1325,15 @@ function restore(s, u, v, dt) {
 }
 export function support(s, u, dt) {
   if (u.n <= 0 || u.wreck || u.disabled) return false
-  s.reserveCrew ??= [1, 1]
+  s.reserveCrew ??= crewStock(s)
   if (u.cargo > 0 && u.cargo > u.ammo) {
     const consumed = u.cargo - u.ammo
     u.cargo -= consumed
     u.load = clamp(u.load - consumed * 0.026)
   }
   if (!u.service) {
-    if (orders(s, u).mission === 'withdraw' || s.t < (u.serviceCheck || 0) || u.suppression > 0.74) return false
+    if (orders(s, u).mission === 'withdraw' || s.t < (u.serviceCheck || 0) || u.suppression > 0.74)
+      return false
     u.serviceCheck = s.t + SUPPORT.queueInterval
     if (!assign(s, u)) return false
     if (!u.service) return true

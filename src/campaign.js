@@ -24,6 +24,7 @@ export function fresh(seed = 337) {
     strength: 1,
     morale: 0.9,
     armor: 1,
+    tankHealth: 1,
     secondArmor: 0,
     hqHealth: 1,
     experience: 0,
@@ -51,11 +52,12 @@ export function procurement(c) {
     ],
     [
       '野战维修',
-      '主车耐久 +50%，恢复中继',
+      '战车耐久 +50%，恢复中继',
       2,
-      c.armor < 0.99 || c.hqHealth < 0.99,
+      c.armor < 0.99 || c.hqHealth < 0.99 || (c.tankHealth ?? 1) < 0.99,
       () => {
         c.armor = cap(c.armor + 0.5)
+        c.tankHealth = cap((c.tankHealth ?? 1) + 0.5)
         c.hqHealth = 1
       },
     ],
@@ -120,12 +122,26 @@ export function after(c, s, debug) {
     hq = s.units.find((u) => u.role === 'hq' && !u.side),
     tank = s.units.find((u) => u.name === '磐石' && !u.side)
   const other = s.units.filter(
-    (u) => u.role === 'apc' && u !== tank && !u.side && u.n && !u.disabled && !u.wreck,
+    (u) =>
+      u.role === 'apc' &&
+      (!s.armies || u.variant !== 'tank') &&
+      u !== tank &&
+      !u.side &&
+      u.n &&
+      !u.disabled &&
+      !u.wreck,
   )
   const copy = structuredClone(c),
     r = copy.resources
   for (let k in r) r[k] = cap(Math.floor(s.resources[0][k] + relief[k]), 0, supply[k] * 1.65)
-  copy.armor = cap((tank?.hp || 0) / 100)
+  if (tank || s.armies?.[0].id !== 'irregular') copy.armor = cap((tank?.hp || 0) / 100)
+  if (s.armies) {
+    copy.carriedStock = true
+    if (s.armies[0].id === 'regular')
+      copy.tankHealth = cap(
+        (s.units.find((u) => u.variant === 'tank' && u.name === '山岳' && !u.side)?.hp || 0) / 100,
+      )
+  }
   copy.garage = Math.max(c.garage, ...other.map((u) => cap(u.hp / 100, 0.34, 0.79)))
   copy.secondArmor = 0
   copy.hqHealth = cap((hq?.hp || 0) / 100, 0.25)
@@ -147,6 +163,9 @@ export function after(c, s, debug) {
     t: s.t,
     debug,
     stage: s.stage,
+    ...(s.armies
+      ? { armies: s.armies.map((a) => ({ id: a.id, pack: a.pack, counts: { ...a.counts } })) }
+      : {}),
     theater: c.theater,
   })
   delete copy.deployment

@@ -3,6 +3,8 @@ import { halfX as edgeX, halfZ as edgeZ } from './frontier.js'
 // are available; the tunnel is a timed, single-track link, never a spawn.
 import { cancel } from './atoms.js'
 import { leave } from './traces.js'
+import { exitGuarded } from './irregular.js'
+import { armyLog } from './armies.js'
 import { thresholds } from './initiative.js'
 const d = (a, b) => Math.hypot(a.x - b.x, a.z - b.z)
 const pt = ({ x, z }) => ({ x, z })
@@ -183,7 +185,7 @@ export function enter(s, u, t, note) {
     return
   if (u.action) cancel(s, u, '进入地道')
   const tunnel = s.map.tunnels.find((v) => v.side === u.side && v.id === t.passage)
-  if (!tunnel || tunnel.closed || tunnel.busy) {
+  if (!tunnel || tunnel.closed || tunnel.busy || tunnel.mailUntil > s.t) {
     t.route = t.route.slice(2)
     t.passage = null
     u.nextPlan = 0
@@ -192,7 +194,7 @@ export function enter(s, u, t, note) {
       u.side,
       '降级',
       u.name + ' · 洞口受阻',
-      tunnel?.busy ? '通道正被使用' : '地道已损毁',
+      tunnel?.mailUntil > s.t ? '联络员正在传递口信' : tunnel?.busy ? '通道正被使用' : '地道已损毁',
       '转地面绕行',
       u,
       t.chain,
@@ -202,6 +204,8 @@ export function enter(s, u, t, note) {
   const end = pt(t.route[1])
   const seconds = 2 + d(u, end) / (1.7 * (1 - 0.28 * u.load - 0.18 * u.fatigue))
   tunnel.busy = true
+  if (s.armies)
+    armyLog(s, u.side, 'transit', u.name + '进入地道 · 单线占用，失联 ' + Math.ceil(seconds) + ' 秒')
   u.transit = { from: pt(u), end, start: s.t, seconds, id: t.passage, chain: t.chain }
   Object.assign(u, {
     link: 0.08,
@@ -233,13 +237,24 @@ export function traverse(s, u, dt, note) {
   const q = u.transit
   if (!q) return false
   const tunnel = s.map.tunnels.find((v) => v.side === u.side && v.id === q.id)
-  if ((!tunnel || tunnel.closed) && !q.back) {
+  const obstructed = !q.back && s.t - q.start >= q.seconds && exitGuarded(s, u, q.end)
+  if ((!tunnel || tunnel.closed || obstructed) && !q.back) {
+    if (obstructed) armyLog(s, u.side, 'blocked', u.name + '抵达出口后发现封锁，原路返回')
     q.back = true
     q.end = q.from
     q.from = pt(u)
     q.seconds = Math.max(1, s.t - q.start)
     q.start = s.t
-    note(s, u.side, '降级', u.name + ' · 洞口损毁', '停止穿行', '原路退回', u, q.chain)
+    note(
+      s,
+      u.side,
+      '降级',
+      u.name + (obstructed ? ' · 出口遭封锁' : ' · 洞口损毁'),
+      '停止穿行',
+      '原路退回',
+      u,
+      q.chain,
+    )
   }
   const k = Math.min(1, (s.t - q.start) / q.seconds)
   u.x = q.from.x + (q.end.x - q.from.x) * k

@@ -1,3 +1,6 @@
+import { useAssignments, measure } from './assignments.js'
+import { armyStrip, armyStaff } from './armyUI.js'
+import { limitsFor, policies } from './armies.js'
 import { sectors, taskProgress } from './operation.js'
 import { kits } from './kit.js'
 import { faction, corps, trades } from './formations.js'
@@ -26,8 +29,16 @@ import { advise } from './services.js'
 import { chart } from './chart.js'
 import { clock, btn, icon, names, $ } from './ui.js'
 import { corners } from './planner.js'
-import { fieldMode, staffAvailable, staffRole, staffEquipment, staffReadiness, staffRosterGroups, staffRosterUnits } from './staffSummary.js'
-const asRole = (u) => u ? (u.tradeName || staffRole(u)) + ' · ' + u.name : '分队'
+import {
+  fieldMode,
+  staffAvailable,
+  staffRole,
+  staffEquipment,
+  staffReadiness,
+  staffRosterGroups,
+  staffRosterUnits,
+} from './staffSummary.js'
+const asRole = (u) => (u ? (u.tradeName || staffRole(u)) + ' · ' + u.name : '分队')
 const plain = {
   rifle: '清场、夺取与近距救护',
   reserve: '保留兵力，支援节点或接替警戒',
@@ -110,7 +121,7 @@ export function scenarioMenu(app) {
             '<section class="corps-panel ' +
             (i ? 'enemy' : '') +
             '">' +
-            pick(key, i ? '蓝方阵营' : '红方阵营', list(corps), cfg[key]) +
+            pick(key, i ? '蓝方装备体系' : '红方装备体系', list(corps), cfg[key]) +
             '<div class="kit-line">' +
             [f.gun, f.belt, f.optic].join('　/　') +
             '</div>' +
@@ -187,6 +198,10 @@ export function introduction(app) {
       p(
         '你指挥一支混合部队。每张地图是一关，守军全部在场。可以直接开始并观察，也可以按空格暂停，改完计划再继续。',
       ) +
+      heading('阵营与编制') +
+      p(
+        '简报里可为红蓝双方选择阵营和编制包。正规军需要工兵建设车间，炮兵群靠早期齐射，非正规队善于隐蔽机动与缴获。战中打开参谋的「阵营」页了解短板、改变调度，战后点阵营记录回看转折。装备体系与携行可在对局设置中独立调整。',
+      ) +
       heading('归途行动 · 四场战役') +
       p(
         '先打通灰岭，再选择先去河湾还是采石场。前者可带来弹药和燃料，后者能补充药品和整备点。最后前往松岬编组站。每场胜利 2 分，部分成功 1 分，末战获胜且总分达到 5 分就能通关。自由作战可任选地图，也可选择不要求夺取节点的野战遭遇；战役与自由作战独立保存。',
@@ -234,15 +249,37 @@ export function introduction(app) {
 export const tier = (u) => (u.tier === '正常' ? '执行' : u.tier || '执行')
 function fieldRatings(s) {
   const f = s.fieldStatus?.()
-  if (!f) return '<article>' + heading2('野战遭遇', clock(Math.max(0, (s.limit || 540) - s.t))) + p('不以占领节点取胜。') + '</article>'
+  if (!f)
+    return (
+      '<article>' +
+      heading2('野战遭遇', clock(Math.max(0, (s.limit || 540) - s.t))) +
+      p('不以占领节点取胜。') +
+      '</article>'
+    )
   const box = (title, value, ratio, caption, cls = '') =>
     '<article>' + heading2(title, value) + meter(ratio, cls) + '<small>' + caption + '</small></article>'
-  return box('我方有效分队', f.own + ' / ' + f.ownInitial, f.ownRatio, '按游戏胜负规则统计') +
-    box('敌方有效分队', f.opponent + ' / ' + f.opponentInitial, f.opponentRatio, '仅显示比赛进度，不显示位置', 'violet') +
-    box('本场剩余', clock(f.remaining), f.remaining / Math.max(1, s.limit || 540),
-      f.phase === 'winning' ? '优势维持 ' + Math.floor(f.hold) + ' / ' + f.required + ' 秒' :
-        f.phase === 'losing' ? '劣势维持 ' + Math.floor(f.hold) + ' / ' + f.required + ' 秒' :
-          f.phase === 'draw' ? '平局判定 ' + Math.floor(f.hold) + ' / ' + f.required + ' 秒' : '继续进行比赛')
+  return (
+    box('我方有效分队', f.own + ' / ' + f.ownInitial, f.ownRatio, '按游戏胜负规则统计') +
+    box(
+      '敌方有效分队',
+      f.opponent + ' / ' + f.opponentInitial,
+      f.opponentRatio,
+      '仅显示比赛进度，不显示位置',
+      'violet',
+    ) +
+    box(
+      '本场剩余',
+      clock(f.remaining),
+      f.remaining / Math.max(1, s.limit || 540),
+      f.phase === 'winning'
+        ? '优势维持 ' + Math.floor(f.hold) + ' / ' + f.required + ' 秒'
+        : f.phase === 'losing'
+          ? '劣势维持 ' + Math.floor(f.hold) + ' / ' + f.required + ' 秒'
+          : f.phase === 'draw'
+            ? '平局判定 ' + Math.floor(f.hold) + ' / ' + f.required + ' 秒'
+            : '继续进行比赛',
+    )
+  )
 }
 function overview(s) {
   const b = s.staff[0],
@@ -250,32 +287,34 @@ function overview(s) {
     r = s.resources[0]
   return (
     '<section class="sf-ratings">' +
-    (fieldMode(s) ? fieldRatings(s) : s.objectives
-      .map((o, i) => {
-        const k = o.code,
-          seal = n.policy.modes[k] === 'block' ? b[k] : null
-        const v = seal?.value ?? [b.cover, b.flow, b.capacity][i]
-        const why = seal
-          ? seal.status + ' · ' + seal.reason
-          : o.online
-            ? [
-                b.coverWhy + ' · 电量 ' + percent(b.batteries),
-                b.flowWhy + ' · 装载 ' + b.loads,
-                b.medWhy + ' · 移交 ' + b.patients,
-              ][i]
-            : o.reason
-        return (
-          '<article>' +
-          heading2(k + ' ' + (seal ? '封锁强度' : ['通信覆盖', '补给吞吐', '后送容量'][i]), percent(v)) +
-          meter(v, seal ? 'violet' : '') +
-          '<small>' +
-          o.name +
-          ' · ' +
-          why +
-          '</small></article>'
-        )
-      })
-      .join('')) +
+    (fieldMode(s)
+      ? fieldRatings(s)
+      : s.objectives
+          .map((o, i) => {
+            const k = o.code,
+              seal = n.policy.modes[k] === 'block' ? b[k] : null
+            const v = seal?.value ?? [b.cover, b.flow, b.capacity][i]
+            const why = seal
+              ? seal.status + ' · ' + seal.reason
+              : o.online
+                ? [
+                    b.coverWhy + ' · 电量 ' + percent(b.batteries),
+                    b.flowWhy + ' · 装载 ' + b.loads,
+                    b.medWhy + ' · 移交 ' + b.patients,
+                  ][i]
+                : o.reason
+            return (
+              '<article>' +
+              heading2(k + ' ' + (seal ? '封锁强度' : ['通信覆盖', '补给吞吐', '后送容量'][i]), percent(v)) +
+              meter(v, seal ? 'violet' : '') +
+              '<small>' +
+              o.name +
+              ' · ' +
+              why +
+              '</small></article>'
+            )
+          })
+          .join('')) +
     '</section><div class="sf-res">' +
     [
       ['弹药', r.ammo],
@@ -317,23 +356,25 @@ function contest(s) {
     heading('我方暴露风险', '自查 · 未必已被发现') +
     (audit.map((w) => show(w, true)).join('') ||
       p('还没有持续暴露的迹象。孤立、固定警戒和反复运输需要一段时间才能判断。')) +
-    (fieldMode(s) ? '' : heading('联络路', '菱形中点 · 持续控制 4 秒') +
-    ['AB', 'AC', 'BC']
-      .map((key) =>
+    (fieldMode(s)
+      ? ''
+      : heading('联络路', '菱形中点 · 持续控制 4 秒') +
+        ['AB', 'AC', 'BC']
+          .map((key) =>
+            p(
+              key +
+                '　' +
+                (s.network[0].cuts[key]?.cut
+                  ? '中断，需现场复核'
+                  : s.network[0].routes.includes(key)
+                    ? '畅通'
+                    : '两端尚未同时接网'),
+            ),
+          )
+          .join('') +
         p(
-          key +
-            '　' +
-            (s.network[0].cuts[key]?.cut
-              ? '中断，需现场复核'
-              : s.network[0].routes.includes(key)
-                ? '畅通'
-                : '两端尚未同时接网'),
-        ),
-      )
-      .join('') +
-    p(
-      '将伏击阵位、警戒中心或侦察与机动终点设在联络路中段。分队到场、通联有效且未被压制时，可阻断无人保护的通路。抵达警戒或压退对手可恢复。',
-    )) +
+          '将伏击阵位、警戒中心或侦察与机动终点设在联络路中段。分队到场、通联有效且未被压制时，可阻断无人保护的通路。抵达警戒或压退对手可恢复。',
+        )) +
     heading('反制手段') +
     p('换防需要新队到位。派护卫会从别处抽走兵力。改线延长补给往返，静默也会削弱己方通信。') +
     '</div><div class="sf-col sf-scout">' +
@@ -360,20 +401,41 @@ export function staffEquipmentShortcuts(s) {
     ['补给车', (u) => u.role === 'supply'],
   ]
   const own = staffRosterUnits(s)
-  return '<section class="sf-equipment-quick">' + heading('装备速选', '打开对应分队指令') +
-    '<div class="sf-shortcuts">' + options.map(([label, matches]) => {
-      const entries = own.filter(matches), ready = entries.filter(staffAvailable)
-      if (!entries.length) return ''
-      return ready.length ? button('edit/' + ready[0].id, '<b>' + label + '</b><small>' +
-        ready[0].name + ' · 可用 ' + ready.length + ' / ' + entries.length + '</small>', 'sf-equipment-button') :
-        button('none', '<b>' + label + '</b><small>暂无可用</small>', 'sf-equipment-button', true)
-    }).join('') + '</div></section>'
+  return (
+    '<section class="sf-equipment-quick">' +
+    heading('装备速选', '打开对应分队指令') +
+    '<div class="sf-shortcuts">' +
+    options
+      .map(([label, matches]) => {
+        const entries = own.filter(matches),
+          ready = entries.filter(staffAvailable)
+        if (!entries.length) return ''
+        return ready.length
+          ? button(
+              'edit/' + ready[0].id,
+              '<b>' +
+                label +
+                '</b><small>' +
+                ready[0].name +
+                ' · 可用 ' +
+                ready.length +
+                ' / ' +
+                entries.length +
+                '</small>',
+              'sf-equipment-button',
+            )
+          : button('none', '<b>' + label + '</b><small>暂无可用</small>', 'sf-equipment-button', true)
+      })
+      .join('') +
+    '</div></section>'
+  )
 }
 function risk(s) {
   const b = s.staff[0],
     q = s.queue.filter((e) => !e.side)
   return (
-    '<div class="sf-col">' + staffEquipmentShortcuts(s) +
+    '<div class="sf-col">' +
+    staffEquipmentShortcuts(s) +
     heading('参谋研判', '已知情报 · 按紧迫度排序') +
     (b.alerts.length ? b.alerts : advise(s, 0))
       .map(
@@ -431,33 +493,69 @@ function missionCard(s) {
     const f = s.fieldStatus?.()
     const margin = f ? ' · 剩余 ' + clock(f.remaining) : ''
     const threshold = f && Number.isFinite(f.threshold) ? percent(f.threshold) : ''
-    return '<section class="sf-mission">' +
+    return (
+      '<section class="sf-mission">' +
       heading('本场目标 · 野战遭遇', margin.replace(/^ · /, '')) +
-      p(threshold ? '一方有效分队降至开局编制的 ' + threshold + ' 或更低，并持续 ' + f.required + ' 秒，即判定该方失利；双方同时满足则为平局。' :
-        '以游戏的有效分队与胜负条件判定结果。') +
-      p('地标仅用于辨认位置，不要求占领。到时按双方剩余有效分队比例结算，差值不足 10 个百分点为平局。', 'sf-choice') +
-      (f && ['winning', 'losing', 'draw'].includes(f.phase) ?
-        p(({ winning: '胜利', losing: '失利', draw: '平局' }[f.phase]) + '判定进度 ' + Math.floor(f.hold) + ' / ' + f.required + ' 秒', 'sf-warn') +
-        meter(f.hold / Math.max(1, f.required)) : '') +
+      p(
+        threshold
+          ? '一方有效分队降至已投入编制的 ' +
+              threshold +
+              ' 或更低，并持续 ' +
+              f.required +
+              ' 秒，即判定该方失利；双方同时满足则为平局。'
+          : '以游戏的有效分队与胜负条件判定结果。',
+      ) +
+      p(
+        '地标仅用于辨认位置，不要求占领。到时按双方剩余有效分队比例结算。' +
+          (useAssignments(s)
+            ? '差值不足 10 个百分点时，若仅一方完成保障任务则由该方获胜。我方进度　' + measure(s, 0).text
+            : '差值不足 10 个百分点为平局。'),
+        'sf-choice',
+      ) +
+      (f && ['winning', 'losing', 'draw'].includes(f.phase)
+        ? p(
+            { winning: '胜利', losing: '失利', draw: '平局' }[f.phase] +
+              '判定进度 ' +
+              Math.floor(f.hold) +
+              ' / ' +
+              f.required +
+              ' 秒',
+            'sf-warn',
+          ) + meter(f.hold / Math.max(1, f.required))
+        : '') +
       '</section>'
+    )
   }
-  const b = s.staff[0], target = s.scenario.mission || 'normal'
+  const b = s.staff[0],
+    target = s.scenario.mission || 'normal'
   const linked = s.network[0].online.length
-  return '<section class="sf-mission">' +
+  return (
+    '<section class="sf-mission">' +
     heading('当前目标 · ' + scenarioName(s.scenario), '剩余 ' + clock(Math.max(0, (s.limit || 540) - s.t))) +
-    (s.operation ? p(sectors[s.theater].objective + '　' + taskProgress(s)) : p((missions[target] || missions.normal)[1])) +
+    (s.operation
+      ? p(sectors[s.theater].objective + '　' + taskProgress(s))
+      : p((missions[target] || missions.normal)[1])) +
     p('节点联网 ' + linked + ' / 3 · 仍可按自由夺控条件取胜。', 'sf-choice') +
     meter(linked / 3) +
-    p('计划顺序　' + [...s.network[0].policy.sequence]
-      .map((k) => ({ take: '夺取', block: '封锁', drop: '放弃' })[s.network[0].policy.modes[k]] + k)
-      .join(' → ')) +
-    (s.operation || target === 'normal' ? '' : p({
-      signal: '连续覆盖 ' + b.held + ' / 55 秒',
-      convoy: '前送装载 ' + b.loads + ' 次 · 交接 ' + b.arrivals + ' / 2',
-      aid: '本站后送 ' + b.patients + ' / 2 · 重整 ' + b.rested,
-      isolate: '敌方失联断供 ' + b.isolation + ' / 35 秒',
-    }[target] || '', 'sf-choice')) +
+    p(
+      '计划顺序　' +
+        [...s.network[0].policy.sequence]
+          .map((k) => ({ take: '夺取', block: '封锁', drop: '放弃' })[s.network[0].policy.modes[k]] + k)
+          .join(' → '),
+    ) +
+    (s.operation || target === 'normal'
+      ? ''
+      : p(
+          {
+            signal: '连续覆盖 ' + b.held + ' / 55 秒',
+            convoy: '前送装载 ' + b.loads + ' 次 · 交接 ' + b.arrivals + ' / 2',
+            aid: '本站后送 ' + b.patients + ' / 2 · 重整 ' + b.rested,
+            isolate: '敌方失联断供 ' + b.isolation + ' / 35 秒',
+          }[target] || '',
+          'sf-choice',
+        )) +
     '</section>'
+  )
 }
 
 export function staffCards(s) {
@@ -465,20 +563,40 @@ export function staffCards(s) {
   const all = staffRosterUnits(s)
   const unitRow = (u) => {
     const ok = staffAvailable(u)
-    const action = u.directive ? (actions[u.directive.kind]?.name || '已下达指令') : u.state
+    const action = u.directive ? actions[u.directive.kind]?.name || '已下达指令' : u.state
     const strength = ['apc', 'tank', 'tow', 'supply', 'hq', 'ifv', 'armor'].includes(u.role)
       ? '耐久 ' + Math.round(u.hp || 0) + '%'
       : '人员 ' + (u.n || 0) + ' / ' + (u.maxN || u.n || 0)
-    const info = [strength, u.maxAmmo ? '弹药 ' + u.ammo + ' / ' + u.maxAmmo : '', action].filter(Boolean).join(' · ')
-    return '<div class="sf-roster-row' + (ok ? '' : ' unavailable') + '">' +
-      '<div class="sf-equipment"><b>' + staffRole(u) + ' · ' + u.name + '</b>' +
-      '<small>' + (u.tradeName ? u.tradeName + ' · ' : '') + staffEquipment(u) + '</small>' +
-      '<small>' + info + '</small></div><div class="sf-roster-ctl">' +
-      '<span>' + staffReadiness(u) + '</span>' +
+    const info = [strength, u.maxAmmo ? '弹药 ' + u.ammo + ' / ' + u.maxAmmo : '', action]
+      .filter(Boolean)
+      .join(' · ')
+    return (
+      '<div class="sf-roster-row' +
+      (ok ? '' : ' unavailable') +
+      '">' +
+      '<div class="sf-equipment"><b>' +
+      staffRole(u) +
+      ' · ' +
+      u.name +
+      '</b>' +
+      '<small>' +
+      (u.tradeName ? u.tradeName + ' · ' : '') +
+      staffEquipment(u) +
+      '</small>' +
+      '<small>' +
+      info +
+      '</small></div><div class="sf-roster-ctl">' +
+      '<span>' +
+      staffReadiness(u) +
+      '</span>' +
       (ok ? button('edit/' + u.id, '指令') + button('focus/' + u.id, '定位') : '') +
       '</div></div>'
+    )
   }
-  return '<div class="sf-col sf-home">' + missionCard(s) +
+  return (
+    '<div class="sf-col sf-home">' +
+    armyStrip(s) +
+    missionCard(s) +
     heading('快速操作', '点击后进入实际游戏功能') +
     '<div class="sf-shortcuts">' +
     button('edit', '小队指令', 'primary', !available.length) +
@@ -487,11 +605,19 @@ export function staffCards(s) {
     '</div>' +
     heading('我方装备名册', '可指挥 ' + available.length + ' / ' + all.length + ' 队') +
     p('先按装备分类，再按分队选择。单击「定位」回战场查看，单击「指令」打开任务编辑器。') +
-    staffRosterGroups(s).map((g) =>
-      '<section class="sf-roster-group" data-role-group="' + g.key + '">' +
-      heading2(g.name, '可用 ' + g.ready + ' / ' + g.units.length + ' 队') +
-      g.units.map(unitRow).join('') + '</section>').join('') +
+    staffRosterGroups(s)
+      .map(
+        (g) =>
+          '<section class="sf-roster-group" data-role-group="' +
+          g.key +
+          '">' +
+          heading2(g.name, '可用 ' + g.ready + ' / ' + g.units.length + ' 队') +
+          g.units.map(unitRow).join('') +
+          '</section>',
+      )
+      .join('') +
     '</div>'
+  )
 }
 function logPage(s) {
   const b = s.staff[0],
@@ -603,7 +729,12 @@ function renderMap(el, s, u, d) {
   }
   for (const o of s.objectives) {
     spot(o, 14, '#f39b3533')
-    text(X(o) - 20, Y(o) - 12, o.code + ' ' + (fieldMode(s) ? o.name : o.label), fieldMode(s) ? '#9cb6ba' : o.online ? '#96efbe' : '#ffb973')
+    text(
+      X(o) - 20,
+      Y(o) - 12,
+      o.code + ' ' + (fieldMode(s) ? o.name : o.label),
+      fieldMode(s) ? '#9cb6ba' : o.online ? '#96efbe' : '#ffb973',
+    )
   }
   for (const h of s.hazards) if (!h.clear && h.known.includes(0)) text(X(h), Y(h), '!', '#f7aa54')
   for (const w of s.works)
@@ -658,7 +789,9 @@ export function openStaff(app, uid) {
   if (!u) return
   const fresh = (kind = 'move') => {
     if (!actions[kind]?.roles.includes(u.role) || (fieldMode(s) && kind === 'seal'))
-      kind = Object.keys(actions).find((k) => actions[k].roles.includes(u.role) && (!fieldMode(s) || k !== 'seal'))
+      kind = Object.keys(actions).find(
+        (k) => actions[k].roles.includes(u.role) && (!fieldMode(s) || k !== 'seal'),
+      )
     const first = subjects(s, u, kind)[0]
     d = {
       kind,
@@ -834,11 +967,7 @@ export function openStaff(app, uid) {
         ? pick(
             'station',
             '移交站',
-            [
-              ['auto', '就近'],
-              ...(!fieldMode(s) ? [['C', '优先 C 接应站']] : []),
-              ['home', '回基地'],
-            ],
+            [['auto', '就近'], ...(!fieldMode(s) ? [['C', '优先 C 接应站']] : []), ['home', '回基地']],
             d.station,
           )
         : '') +
@@ -989,6 +1118,7 @@ export function openStaff(app, uid) {
       '<div class="sf-head"><div class="sf-tabs">' +
       [
         ['risk', '态势'],
+        ...(s.armies ? [['army', '阵营']] : []),
         ['contest', '博弈'],
         ['edit', '小队指令'],
         ['log', '收发记录'],
@@ -1005,7 +1135,7 @@ export function openStaff(app, uid) {
       '<span>带宽 ' +
       s.band[0] +
       ' / ' +
-      s.limits.band +
+      limitsFor(s, 0).band +
       '　' +
       flags +
       '</span></div></div>' +
@@ -1015,38 +1145,45 @@ export function openStaff(app, uid) {
       '">' +
       (tab === 'edit'
         ? editor()
-        : tab === 'contest'
-          ? contest(s)
-          : tab === 'log'
-            ? logPage(s)
-            : tab === 'roles'
-              ? '<div class="sf-col">' +
-                heading('职责速查', '点选后编辑小队意图') +
-                units
-                  .map((v) =>
-                    button(
-                      'edit/' + v.id,
-                      '<b>' + asRole(v) + '</b>　' + staffEquipment(v) + ' · ' + (trades[v.trade]?.[1] || plain[v.role] || '选择后编辑可用指令'),
-                      'sf-role',
-                    ),
-                  )
-                  .join('') +
-                '</div><div class="sf-col">' +
-                heading('指挥分层') +
-                p('L1 · 任务式指挥。平时让部队按已有计划执行。') +
-                p(
-                  'L2 · 需要调整时只改一个小队。命令在恢复时钟后传递。窗口结束回归自主，已挂接的拖车和搬运中的伤员继续交接。',
-                ) +
-                p(
-                  'L3 · 仅战前开启的单机辅助局可用。选择支持的狙击、工程、车辆、无人机或搬运任务，再选接管。',
-                ) +
-                p(
-                  '执行 → 犹豫 → 保守 → 自保。失联、受压和指挥负荷会导致降级。主动干预将延迟其他命令和火力复核。',
-                ) +
-                p('地图标注包含已知障碍和近期报告。情报过期不会揭示目标实时位置。') +
-                button('guide', '查看游戏介绍') +
-                '</div>'
-              : staffCards(s) + risk(s)) +
+        : tab === 'army'
+          ? armyStaff(s)
+          : tab === 'contest'
+            ? contest(s)
+            : tab === 'log'
+              ? logPage(s)
+              : tab === 'roles'
+                ? '<div class="sf-col">' +
+                  heading('职责速查', '点选后编辑小队意图') +
+                  units
+                    .map((v) =>
+                      button(
+                        'edit/' + v.id,
+                        '<b>' +
+                          asRole(v) +
+                          '</b>　' +
+                          staffEquipment(v) +
+                          ' · ' +
+                          (trades[v.trade]?.[1] || plain[v.role] || '选择后编辑可用指令'),
+                        'sf-role',
+                      ),
+                    )
+                    .join('') +
+                  '</div><div class="sf-col">' +
+                  heading('指挥分层') +
+                  p('L1 · 任务式指挥。平时让部队按已有计划执行。') +
+                  p(
+                    'L2 · 需要调整时只改一个小队。命令在恢复时钟后传递。窗口结束回归自主，已挂接的拖车和搬运中的伤员继续交接。',
+                  ) +
+                  p(
+                    'L3 · 仅战前开启的单机辅助局可用。选择支持的狙击、工程、车辆、无人机或搬运任务，再选接管。',
+                  ) +
+                  p(
+                    '执行 → 犹豫 → 保守 → 自保。失联、受压和指挥负荷会导致降级。主动干预将延迟其他命令和火力复核。',
+                  ) +
+                  p('地图标注包含已知障碍和近期报告。情报过期不会揭示目标实时位置。') +
+                  button('guide', '查看游戏介绍') +
+                  '</div>'
+                : staffCards(s) + risk(s)) +
       '</div><div id="sf-bottom"><div><b>额外延迟 +' +
       lag(s, 0).toFixed(1) +
       ' 秒</b><small>在途 ' +
@@ -1084,6 +1221,13 @@ export function openStaff(app, uid) {
     const key = e.target.closest('[data-sf]')?.dataset.sf
     if (!key) return
     const [k, id] = key.split('/')
+    if (k === 'economy' && s.armies && Object.hasOwn(policies, id)) {
+      if (s.queue.some((q) => !q.side && q.patch.armyPolicy) || s.armies[0].policy === id) return
+      battle.send({ armyPolicy: id })
+      app.toast('调度在途 · ' + policies[id][0] + (battle.paused ? ' · 继续行动后传令' : ''))
+      draw()
+      return
+    }
     if (k === 'undo' || k === 'clear') {
       if (k === 'undo') d.route.pop()
       else d.route = []

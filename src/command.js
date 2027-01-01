@@ -241,9 +241,12 @@ export function note(s, i, status, title, reason, result, u, chain, changes = fa
     s.log(i, status + ' · ' + title + ' · ' + (status === '确认' ? result : reason), 1)
   return log
 }
+import { limitsFor, profile } from './armies.js'
+import { sweepConcealed } from './irregular.js'
 export function lag(s, i) {
   const b = s.staff[i]
   return (
+    (s.armies ? profile(s.armies[i].id).lag + (s.armies[i].crisis ? 1 : 0) : 0) +
     b.pressure * rules.pressureDelay +
     (b.direct ? rules.assistDelay : 0) +
     (b.quiet ? rules.quietDelay : 0) +
@@ -254,7 +257,7 @@ export function queueCommand(s, i, patch, text) {
   const b = s.staff[i],
     d = patch.directive,
     u = s.units[d?.uid - 1],
-    price = d ? commandCost(d) : { cost: 0, slots: 1 }
+    price = d ? commandCost(d) : { cost: patch.armyPolicy ? 9 : 0, slots: 1 }
   const label = d
     ? (d.assist ? '接管' : '小队') +
       ' · ' +
@@ -660,7 +663,7 @@ export function workIntent(s, u, dt) {
     leave(s, u, 'decoy')
     endOrder(s, u, '假迹留在现场')
   } else {
-    let count = 0
+    let count = sweepConcealed(s, u)
     for (const v of [...s.units, ...s.casualties])
       if ((v.disabled || v.dead) && distance(v, u) < 8 && s.nav.los(u, v, true)) {
         v.hazard = false
@@ -843,8 +846,9 @@ export function upkeep(s) {
       s.limits.max,
     )
     b.pressure = clamp(n * 0.12 + (1 - b.attention / s.limits.max) * 0.65 + (b.direct ? 0.36 : 0))
-    if (s.tick % s.limits.period === 0 && !(b.direct && s.tick % (s.limits.period * 2)))
-      s.band[i] = Math.min(s.limits.band, s.band[i] + 1)
+    const limits = limitsFor(s, i)
+    if (s.tick % limits.period === 0 && !(b.direct && s.tick % (limits.period * 2)))
+      s.band[i] = Math.min(limits.band, s.band[i] + 1)
     if (s.tick % 10 === 0)
       for (const e of b.history)
         if (e.before && !e.after && s.t >= e.t + rules.snapshot) e.after = snapshot(s, i)
@@ -855,7 +859,7 @@ export function transmit(s, q) {
     b = s.staff[i],
     d = q.patch.directive,
     u = s.units[d?.uid - 1]
-  const timed = d || q.patch.plan || q.patch.construction || q.patch.reserve != null
+  const timed = d || q.patch.armyPolicy || q.patch.plan || q.patch.construction || q.patch.reserve != null
   const offline = s.command[i].link < 0.23
   const why = offline
     ? '指挥网中断'
